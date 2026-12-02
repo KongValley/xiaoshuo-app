@@ -56,6 +56,7 @@ void main() {
         theme: ReaderThemeId.green,
         pageTurn: PageTurnMode.slide,
         margin: ReaderMarginLevel.relaxed,
+        paragraphReflow: ParagraphReflowMode.compact,
       ),
     );
     await repo.flush();
@@ -68,6 +69,10 @@ void main() {
     expect(reloaded.settings.reader.pageTurn, PageTurnMode.slide);
     expect(reloaded.settings.reader.margin, ReaderMarginLevel.relaxed);
     expect(reloaded.settings.reader.font, ReaderFontId.song);
+    expect(
+      reloaded.settings.reader.paragraphReflow,
+      ParagraphReflowMode.compact,
+    );
     reloaded.dispose();
 
     // Legacy JSON without new keys falls back cleanly.
@@ -268,7 +273,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('第二章 驿站'), findsWidgets);
 
-    // Open Settings Workshop ('排版工坊') and test page-turn mode & margin switches.
+    // Open Settings Workshop ('排版工坊') and test page-turn mode, margin & paragraph reflow switches.
     await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
     await tester.pumpAndSettle();
     expect(find.text('排版工坊'), findsOneWidget);
@@ -276,9 +281,18 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('舒展'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('紧凑重排'));
+    await tester.tap(find.text('紧凑重排'));
+    await tester.pumpAndSettle();
     expect(settings.settings.reader.pageTurn, PageTurnMode.fade);
     expect(settings.settings.reader.margin, ReaderMarginLevel.relaxed);
+    expect(
+      settings.settings.reader.paragraphReflow,
+      ParagraphReflowMode.compact,
+    );
 
+    await tester.ensureVisible(find.text('完成'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('完成'));
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());

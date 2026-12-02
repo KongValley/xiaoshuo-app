@@ -518,6 +518,17 @@ class _ReaderPageState extends State<ReaderPage>
     _showToast(palette.isDark ? '已切换到日间模式' : '已切换到夜间模式');
   }
 
+  void _stepFontSize(double delta) {
+    final controller = _controller;
+    if (controller == null) return;
+    final current = controller.settings.fontSize;
+    final next = (current + delta)
+        .clamp(ReaderSettings.minFontSize, ReaderSettings.maxFontSize)
+        .roundToDouble();
+    if ((next - current).abs() < 0.01) return;
+    _applySettings(controller.settings.copyWith(fontSize: next));
+  }
+
   Future<void> _openToc() async {
     final controller = _controller;
     if (controller == null) return;
@@ -808,11 +819,13 @@ class _ReaderPageState extends State<ReaderPage>
         builder: (context, _) {
           final palette = controller.palette;
           final bookmarked = _bookmarkForCurrentPage(controller) != null;
-          return PopScope(
-            onPopInvokedWithResult: (didPop, result) {
-              if (didPop) _saveNow();
-            },
-            child: Scaffold(
+          return _wrapSystemOverlay(
+            palette,
+            PopScope(
+              onPopInvokedWithResult: (didPop, result) {
+                if (didPop) _saveNow();
+              },
+              child: Scaffold(
               backgroundColor: palette.bottom,
               body: Stack(
                 children: [
@@ -907,6 +920,7 @@ class _ReaderPageState extends State<ReaderPage>
                     ),
                   if (_toast != null) _buildToast(palette),
                 ],
+              ),
               ),
             ),
           );
@@ -1766,6 +1780,13 @@ class _ReaderPageState extends State<ReaderPage>
                             ],
                           ),
                           const SizedBox(height: 2),
+                          _QuickFontSizeBar(
+                            fontSize: controller.settings.fontSize,
+                            palette: palette,
+                            onStep: _stepFontSize,
+                            onOpenWorkshop: _openSettings,
+                          ),
+                          const SizedBox(height: 6),
                           Row(
                             children: [
                               _ChromeAction(
@@ -1842,48 +1863,60 @@ class _ReaderPageState extends State<ReaderPage>
     );
   }
 
+  Widget _wrapSystemOverlay(ReaderPalette palette, Widget child) {
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: AppTheme.overlayStyle(
+        palette.isDark ? Brightness.dark : Brightness.light,
+      ),
+      child: child,
+    );
+  }
+
   Widget _buildLoading() {
     final palette = ReaderPalette.of(widget.settingsRepo.settings.reader.theme);
-    return Scaffold(
-      backgroundColor: palette.bottom,
-      body: Stack(
-        children: [
-          Positioned.fill(child: _ReaderBackground(palette: palette)),
-          Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const ShijuanLogo(size: 52, variant: ShijuanLogoVariant.emblem),
-                const SizedBox(height: 18),
-                Text(
-                  widget.book.title,
-                  style: ReaderTypography.heading(
-                    widget.settingsRepo.settings.reader,
-                    palette,
-                  ).copyWith(fontSize: 22),
-                ),
-                const SizedBox(height: 20),
-                SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: palette.accent,
+    return _wrapSystemOverlay(
+      palette,
+      Scaffold(
+        backgroundColor: palette.bottom,
+        body: Stack(
+          children: [
+            Positioned.fill(child: _ReaderBackground(palette: palette)),
+            Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const ShijuanLogo(size: 52, variant: ShijuanLogoVariant.emblem),
+                  const SizedBox(height: 18),
+                  Text(
+                    widget.book.title,
+                    style: ReaderTypography.heading(
+                      widget.settingsRepo.settings.reader,
+                      palette,
+                    ).copyWith(fontSize: 22),
                   ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  '正在展卷',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: palette.muted,
-                    letterSpacing: 1.2,
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: palette.accent,
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  Text(
+                    '正在展卷',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: palette.muted,
+                      letterSpacing: 1.2,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1891,51 +1924,54 @@ class _ReaderPageState extends State<ReaderPage>
   Widget _buildError() {
     final palette = ReaderPalette.paper;
     final message = _loadError?.toString() ?? '未知错误';
-    return Scaffold(
-      backgroundColor: palette.bottom,
-      body: Stack(
-        children: [
-          Positioned.fill(child: _ReaderBackground(palette: palette)),
-          SafeArea(
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(28),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.menu_book_outlined,
-                      size: 52,
-                      color: palette.muted,
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      '无法打开这本书',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w600,
-                        color: palette.text,
+    return _wrapSystemOverlay(
+      palette,
+      Scaffold(
+        backgroundColor: palette.bottom,
+        body: Stack(
+          children: [
+            Positioned.fill(child: _ReaderBackground(palette: palette)),
+            SafeArea(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.menu_book_outlined,
+                        size: 52,
+                        color: palette.muted,
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      message.length > 160
-                          ? message.substring(0, 160)
-                          : message,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 12.5, color: palette.muted),
-                    ),
-                    const SizedBox(height: 24),
-                    FilledButton.tonal(
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('返回书架'),
-                    ),
-                  ],
+                      const SizedBox(height: 18),
+                      Text(
+                        '无法打开这本书',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w600,
+                          color: palette.text,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        message.length > 160
+                            ? message.substring(0, 160)
+                            : message,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 12.5, color: palette.muted),
+                      ),
+                      const SizedBox(height: 24),
+                      FilledButton.tonal(
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: const Text('返回书架'),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -2147,6 +2183,129 @@ class _BandRow extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickFontSizeBar extends StatelessWidget {
+  const _QuickFontSizeBar({
+    required this.fontSize,
+    required this.palette,
+    required this.onStep,
+    required this.onOpenWorkshop,
+  });
+
+  final double fontSize;
+  final ReaderPalette palette;
+  final ValueChanged<double> onStep;
+  final VoidCallback onOpenWorkshop;
+
+  @override
+  Widget build(BuildContext context) {
+    final canDecrease = fontSize > ReaderSettings.minFontSize + 0.01;
+    final canIncrease = fontSize < ReaderSettings.maxFontSize - 0.01;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: palette.accent.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.divider.withValues(alpha: 0.7)),
+      ),
+      child: Row(
+        children: [
+          Text(
+            '字号',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w500,
+              color: palette.muted,
+            ),
+          ),
+          const Spacer(),
+          _QuickFontStepButton(
+            tooltip: '减小字号',
+            label: 'A-',
+            enabled: canDecrease,
+            palette: palette,
+            onTap: () => onStep(-1),
+          ),
+          const SizedBox(width: 8),
+          Tooltip(
+            message: '打开排版工坊',
+            child: InkWell(
+              onTap: onOpenWorkshop,
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                child: Text(
+                  '${fontSize.toStringAsFixed(0)} pt',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: palette.accent,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _QuickFontStepButton(
+            tooltip: '增大字号',
+            label: 'A+',
+            enabled: canIncrease,
+            palette: palette,
+            onTap: () => onStep(1),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickFontStepButton extends StatelessWidget {
+  const _QuickFontStepButton({
+    required this.tooltip,
+    required this.label,
+    required this.enabled,
+    required this.palette,
+    required this.onTap,
+  });
+
+  final String tooltip;
+  final String label;
+  final bool enabled;
+  final ReaderPalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          width: 40,
+          height: 26,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: palette.top.withValues(alpha: enabled ? 0.85 : 0.35),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: palette.divider),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color:
+                  enabled ? palette.text : palette.muted.withValues(alpha: 0.4),
+            ),
           ),
         ),
       ),

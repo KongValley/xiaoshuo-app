@@ -1,4 +1,6 @@
+import 'dart:collection';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +9,8 @@ import 'package:path/path.dart' as p;
 import '../../core/brand_logo.dart';
 import '../../core/formatters.dart';
 import '../../core/theme.dart';
+import '../../data/library_repository.dart';
+import 'import_manifest_page.dart';
 
 enum _FileSort {
   name('名称'),
@@ -17,30 +21,33 @@ enum _FileSort {
   final String label;
 }
 
-/// A self-contained local file browser used for importing TXT novels.
+/// A self-contained local file browser used for importing local books.
 ///
-/// Supports interactive breadcrumbs, direct path entry, directory filtering,
-/// sorting, multi-select / select-all, and double-click import.
+/// Supports interactive breadcrumbs, direct path entry, background isolate
+/// directory scanning, recursive folder import, filtering, sorting, and
+/// multi-select across thousands of files without UI jank.
 class FileBrowserPage extends StatefulWidget {
-  const FileBrowserPage({super.key, this.initialDirectory});
+  const FileBrowserPage({
+    super.key,
+    this.initialDirectory,
+    this.scanInIsolate = true,
+    this.knownBookKeys,
+    this.onImportDirectoryPicked,
+  });
 
   final String? initialDirectory;
+  final bool scanInIsolate;
+  final Set<String>? knownBookKeys;
+  final ValueChanged<String>? onImportDirectoryPicked;
 
   @override
   State<FileBrowserPage> createState() => _FileBrowserPageState();
 }
 
 class _FileBrowserPageState extends State<FileBrowserPage> {
-  static const Set<String> _hiddenFolderNames = {
-    r'$RECYCLE.BIN',
-    'System Volume Information',
-    'Recovery',
-    'Config.Msi',
-    'Documents and Settings',
-  };
-
   final TextEditingController _pathController = TextEditingController();
   final TextEditingController _filterController = TextEditingController();
+  final ScrollController _listScrollController = ScrollController();
   final FocusNode _pathFocus = FocusNode();
   final Set<String> _selected = <String>{};
   final List<String> _history = <String>[];
@@ -48,9 +55,12 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
   final List<String> _drives = [];
 
   Directory? _current;
-  List<Directory> _folders = const [];
+  List<_FolderEntry> _folders = const [];
   List<_FileEntry> _files = const [];
+  List<_FolderEntry> _visibleFolders = const [];
+  List<_FileEntry> _visibleFiles = const [];
   bool _loading = true;
+  bool _scanningFolder = false;
   bool _editingPath = false;
   String _filter = '';
   _FileSort _sort = _FileSort.name;
@@ -69,6 +79,7 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
   void dispose() {
     _pathController.dispose();
     _filterController.dispose();
+    _listScrollController.dispose();
     _pathFocus.dispose();
     super.dispose();
   }
@@ -159,41 +170,30 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
     try {
       final entities = await dir.list(followLinks: false).toList();
       if (!mounted || token != _loadToken) return;
-      final folders = <Directory>[];
-      final files = <_FileEntry>[];
+      final sort = _sort;
+      final dirPaths = <String>[];
+      final filePaths = <String>[];
       for (final entity in entities) {
-        final name = p.basename(entity.path);
-        if (name.isEmpty ||
-            name.startsWith('.') ||
-            _hiddenFolderNames.contains(name)) {
-          continue;
-        }
         if (entity is Directory) {
-          folders.add(entity);
-        } else if (entity is File && Fmt.isSupportedBookFile(name)) {
-          int size = 0;
-          DateTime? modified;
-          try {
-            final stat = entity.statSync();
-            size = stat.size;
-            modified = stat.modified;
-          } catch (_) {
-            // Keep the file even if its stat fails.
-          }
-          files.add(_FileEntry(entity, size, modified));
+          dirPaths.add(entity.path);
+        } else if (entity is File) {
+          filePaths.add(entity.path);
         }
       }
-      folders.sort(
-        (a, b) => p.basename(a.path).toLowerCase().compareTo(
-              p.basename(b.path).toLowerCase(),
-            ),
-      );
-      _sortFiles(files);
+      final _DirScanResult scan;
+      if (widget.scanInIsolate && entities.length > 64) {
+        scan = await _scanPathsIsolate(dirPaths, filePaths, sort);
+      } else {
+        scan = _scanPathsSync(dirPaths, filePaths, sort);
+      }
       if (!mounted || token != _loadToken) return;
+
       setState(() {
         _current = dir;
-        _folders = folders;
-        _files = files;
+        _folders = scan.folders;
+        _files = scan.files;
+        _visibleFolders = scan.folders;
+        _visibleFiles = scan.files;
         _loading = false;
         _filter = '';
         _filterController.clear();
@@ -213,25 +213,84 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
     }
   }
 
-  void _sortFiles(List<_FileEntry> list) {
-    switch (_sort) {
-      case _FileSort.name:
-        list.sort(
-          (a, b) => p.basename(a.file.path).toLowerCase().compareTo(
-                p.basename(b.file.path).toLowerCase(),
-              ),
-        );
-        break;
-      case _FileSort.size:
-        list.sort((a, b) => b.size.compareTo(a.size));
-        break;
-      case _FileSort.modified:
-        list.sort((a, b) {
-          final ta = a.modified ?? DateTime.fromMillisecondsSinceEpoch(0);
-          final tb = b.modified ?? DateTime.fromMillisecondsSinceEpoch(0);
-          return tb.compareTo(ta);
-        });
-        break;
+  void _applyFilter(String rawQuery) {
+    final query = rawQuery.trim().toLowerCase();
+    setState(() {
+      _filter = rawQuery;
+      if (query.isEmpty) {
+        _visibleFolders = _folders;
+        _visibleFiles = _files;
+      } else {
+        _visibleFolders = [
+          for (final folder in _folders)
+            if (folder.lowerName.contains(query)) folder,
+        ];
+        _visibleFiles = [
+          for (final entry in _files)
+            if (entry.lowerName.contains(query)) entry,
+        ];
+      }
+    });
+  }
+
+  Future<void> _importCurrentFolder() async {
+    final current = _current;
+    if (current == null || _scanningFolder || _loading) return;
+    setState(() => _scanningFolder = true);
+    try {
+      final dirPath = current.path;
+      final sniffed = widget.scanInIsolate
+          ? await _collectFolderManifestIsolate(dirPath)
+          : _collectFolderManifestSync(dirPath);
+      if (!mounted) return;
+      setState(() => _scanningFolder = false);
+      if (sniffed.isEmpty) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(content: Text('当前目录及子目录中没有嗅探到受支持的书籍文件')),
+          );
+        return;
+      }
+
+      final manifestEntries = ImportManifestEntry.buildList(
+        items: [
+          for (final item in sniffed)
+            (
+              name: item.name,
+              size: item.size,
+              relativeDir: item.relativeDir,
+              path: item.path,
+              token: null,
+            ),
+        ],
+        knownBookKeys: widget.knownBookKeys,
+        keyFor: LibraryRepository.dedupKeyFor,
+        dedupZeroSize: true,
+      );
+
+      final folderLabel = p.basename(dirPath);
+      final confirmed = await Navigator.of(context).push<List<ImportManifestEntry>>(
+        MaterialPageRoute<List<ImportManifestEntry>>(
+          builder: (_) => ImportManifestPage(
+            sourceLabel: folderLabel.isEmpty ? dirPath : folderLabel,
+            sourcePath: dirPath,
+            entries: manifestEntries,
+          ),
+        ),
+      );
+      if (!mounted || confirmed == null || confirmed.isEmpty) return;
+      widget.onImportDirectoryPicked?.call(dirPath);
+      _finish([
+        for (final entry in confirmed)
+          if (entry.path != null) entry.path!,
+      ]);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _scanningFolder = false);
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('扫描目录失败，请检查访问权限')));
     }
   }
 
@@ -311,24 +370,24 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
     }
   }
 
-  void _toggleSelection(File file) {
+  void _toggleSelection(String filePath) {
     setState(() {
-      if (!_selected.add(file.path)) _selected.remove(file.path);
+      if (!_selected.add(filePath)) _selected.remove(filePath);
     });
   }
 
   void _toggleSelectAllVisible(List<_FileEntry> visibleFiles) {
     if (visibleFiles.isEmpty) return;
-    final allSelected =
-        visibleFiles.every((entry) => _selected.contains(entry.file.path));
+    final allSelected = visibleFiles.length <= _selected.length &&
+        visibleFiles.every((entry) => _selected.contains(entry.path));
     setState(() {
       if (allSelected) {
         for (final entry in visibleFiles) {
-          _selected.remove(entry.file.path);
+          _selected.remove(entry.path);
         }
       } else {
         for (final entry in visibleFiles) {
-          _selected.add(entry.file.path);
+          _selected.add(entry.path);
         }
       }
     });
@@ -336,6 +395,10 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
 
   void _finish(List<String> paths) {
     if (paths.isEmpty) return;
+    final current = _current;
+    if (current != null) {
+      widget.onImportDirectoryPicked?.call(current.path);
+    }
     Navigator.of(context).pop(paths);
   }
 
@@ -602,6 +665,22 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
           ),
           const SizedBox(width: 4),
           IconButton(
+            onPressed: _scanningFolder || _current == null
+                ? null
+                : _importCurrentFolder,
+            tooltip: '嗅探导入当前文件夹（含子目录）',
+            icon: _scanningFolder
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: theme.colorScheme.primary,
+                    ),
+                  )
+                : const Icon(Icons.create_new_folder_outlined, size: 20),
+          ),
+          IconButton(
             onPressed: () {
               final current = _current;
               if (current != null) _load(current, pushHistory: false);
@@ -776,22 +855,11 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
       );
     }
 
-    final query = _filter.trim().toLowerCase();
-    final visibleFolders = query.isEmpty
-        ? _folders
-        : [
-            for (final folder in _folders)
-              if (p.basename(folder.path).toLowerCase().contains(query)) folder,
-          ];
-    final visibleFiles = query.isEmpty
-        ? _files
-        : [
-            for (final entry in _files)
-              if (p.basename(entry.file.path).toLowerCase().contains(query))
-                entry,
-          ];
+    final visibleFolders = _visibleFolders;
+    final visibleFiles = _visibleFiles;
     final allFilesSelected = visibleFiles.isNotEmpty &&
-        visibleFiles.every((entry) => _selected.contains(entry.file.path));
+        visibleFiles.length <= _selected.length &&
+        visibleFiles.every((entry) => _selected.contains(entry.path));
 
     final total = visibleFolders.length + visibleFiles.length;
     return Column(
@@ -809,7 +877,7 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
                       fontSize: 12.5,
                       color: theme.colorScheme.onSurface,
                     ),
-                    onChanged: (value) => setState(() => _filter = value),
+                    onChanged: _applyFilter,
                     decoration: InputDecoration(
                       isDense: true,
                       hintText: '筛选当前目录…',
@@ -828,7 +896,7 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
                               ),
                               onPressed: () {
                                 _filterController.clear();
-                                setState(() => _filter = '');
+                                _applyFilter('');
                               },
                             )
                           : null,
@@ -860,11 +928,18 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   onSelected: (value) {
+                    final copy = List<_FileEntry>.from(_files);
+                    _sortFileEntries(copy, value);
                     setState(() {
                       _sort = value;
-                      final copy = List<_FileEntry>.from(_files);
-                      _sortFiles(copy);
                       _files = copy;
+                      final q = _filter.trim().toLowerCase();
+                      _visibleFiles = q.isEmpty
+                          ? copy
+                          : [
+                              for (final e in copy)
+                                if (e.lowerName.contains(q)) e,
+                            ];
                     });
                   },
                   itemBuilder: (context) => [
@@ -919,8 +994,12 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
                   ),
                 )
               : Scrollbar(
+                  controller: _listScrollController,
+                  interactive: true,
                   child: ListView.builder(
+                    controller: _listScrollController,
                     padding: const EdgeInsets.fromLTRB(12, 4, 16, 20),
+                    itemExtent: 58,
                     itemCount: total,
                     itemBuilder: (context, index) {
                       if (index < visibleFolders.length) {
@@ -929,19 +1008,19 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
                           folder: folder,
                           theme: theme,
                           surface: surface,
-                          onTap: () => _load(folder),
+                          onTap: () => _load(Directory(folder.path)),
                         );
                       }
                       final entry =
                           visibleFiles[index - visibleFolders.length];
-                      final selected = _selected.contains(entry.file.path);
+                      final selected = _selected.contains(entry.path);
                       return _FileTile(
                         entry: entry,
                         selected: selected,
                         theme: theme,
                         surface: surface,
-                        onTap: () => _toggleSelection(entry.file),
-                        onDoubleTap: () => _finish([entry.file.path]),
+                        onTap: () => _toggleSelection(entry.path),
+                        onDoubleTap: () => _finish([entry.path]),
                       );
                     },
                   ),
@@ -953,7 +1032,12 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
 
   Widget _buildBottomBar(ThemeData theme, AppSurface surface) {
     final count = _selected.length;
-    final names = _selected.map((path) => p.basename(path)).join('、');
+    final preview = _selected.take(3).map(p.basename).join('、');
+    final summaryText = count == 0
+        ? '请选择一个或多个电子书或文档'
+        : (count <= 3
+            ? '已选择 $count 个：$preview'
+            : '已选择 $count 个：$preview 等');
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
       decoration: BoxDecoration(
@@ -970,10 +1054,10 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
           const SizedBox(width: 8),
           Expanded(
             child: Tooltip(
-              message: names,
+              message: count <= 10 ? preview : '已选择 $count 个文件',
               waitDuration: const Duration(milliseconds: 500),
               child: Text(
-                count > 0 ? '已选择 $count 个：$names' : '请选择一个或多个电子书或文档',
+                summaryText,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -987,6 +1071,23 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
             TextButton(
               onPressed: () => setState(_selected.clear),
               child: const Text('清空'),
+            )
+          else if (_current != null)
+            OutlinedButton.icon(
+              onPressed: _scanningFolder || _loading
+                  ? null
+                  : _importCurrentFolder,
+              icon: _scanningFolder
+                  ? SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: theme.colorScheme.primary,
+                      ),
+                    )
+                  : const Icon(Icons.folder_copy_outlined, size: 16),
+              label: Text(_scanningFolder ? '嗅探中…' : '导入文件夹'),
             ),
           const SizedBox(width: 8),
           FilledButton.icon(
@@ -1081,12 +1182,199 @@ class _QuickTile extends StatelessWidget {
   }
 }
 
-class _FileEntry {
-  const _FileEntry(this.file, this.size, this.modified);
+class _FolderEntry {
+  const _FolderEntry({
+    required this.path,
+    required this.name,
+    required this.lowerName,
+  });
 
-  final File file;
+  final String path;
+  final String name;
+  final String lowerName;
+}
+
+class _FileEntry {
+  const _FileEntry({
+    required this.path,
+    required this.name,
+    required this.lowerName,
+    required this.size,
+    required this.modified,
+  });
+
+  final String path;
+  final String name;
+  final String lowerName;
   final int size;
   final DateTime? modified;
+}
+
+class _DirScanResult {
+  const _DirScanResult({required this.folders, required this.files});
+
+  final List<_FolderEntry> folders;
+  final List<_FileEntry> files;
+}
+
+const Set<String> _browserHiddenNames = {
+  r'$RECYCLE.BIN',
+  'System Volume Information',
+  'Recovery',
+  'Config.Msi',
+  'Documents and Settings',
+};
+
+void _sortFileEntries(List<_FileEntry> list, _FileSort sort) {
+  switch (sort) {
+    case _FileSort.name:
+      list.sort((a, b) => a.lowerName.compareTo(b.lowerName));
+      break;
+    case _FileSort.size:
+      list.sort((a, b) => b.size.compareTo(a.size));
+      break;
+    case _FileSort.modified:
+      list.sort((a, b) {
+        final ta = a.modified ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final tb = b.modified ?? DateTime.fromMillisecondsSinceEpoch(0);
+        return tb.compareTo(ta);
+      });
+      break;
+  }
+}
+
+bool _isVisibleEntryName(String name) =>
+    name.isNotEmpty &&
+    !name.startsWith('.') &&
+    !_browserHiddenNames.contains(name);
+
+Future<_DirScanResult> _scanPathsIsolate(
+  List<String> dirPaths,
+  List<String> filePaths,
+  _FileSort sort,
+) =>
+    Isolate.run(() => _scanPathsSync(dirPaths, filePaths, sort));
+
+_DirScanResult _scanPathsSync(
+  List<String> dirPaths,
+  List<String> filePaths,
+  _FileSort sort,
+) {
+  final folders = <_FolderEntry>[];
+  final files = <_FileEntry>[];
+
+  for (final path in dirPaths) {
+    final name = p.basename(path);
+    if (!_isVisibleEntryName(name)) continue;
+    folders.add(
+      _FolderEntry(
+        path: path,
+        name: name,
+        lowerName: name.toLowerCase(),
+      ),
+    );
+  }
+
+  for (final path in filePaths) {
+    final name = p.basename(path);
+    if (!_isVisibleEntryName(name) || !Fmt.isSupportedBookFile(name)) {
+      continue;
+    }
+    var size = 0;
+    DateTime? modified;
+    try {
+      final stat = File(path).statSync();
+      size = stat.size;
+      modified = stat.modified;
+    } catch (_) {
+      // Keep the file even if its stat fails.
+    }
+    files.add(
+      _FileEntry(
+        path: path,
+        name: name,
+        lowerName: name.toLowerCase(),
+        size: size,
+        modified: modified,
+      ),
+    );
+  }
+
+  folders.sort((a, b) => a.lowerName.compareTo(b.lowerName));
+  _sortFileEntries(files, sort);
+  return _DirScanResult(folders: folders, files: files);
+}
+
+class _SniffedFileInfo {
+  const _SniffedFileInfo({
+    required this.path,
+    required this.name,
+    required this.relativeDir,
+    required this.size,
+  });
+
+  final String path;
+  final String name;
+  final String relativeDir;
+  final int size;
+}
+
+Future<List<_SniffedFileInfo>> _collectFolderManifestIsolate(String rootPath) =>
+    Isolate.run(() => _collectFolderManifestSync(rootPath));
+
+List<_SniffedFileInfo> _collectFolderManifestSync(String rootPath) {
+  final out = <_SniffedFileInfo>[];
+  final queue = Queue<({String dirPath, String relativeDir})>()
+    ..add((dirPath: rootPath, relativeDir: ''));
+  final visited = HashSet<String>()..add(p.normalize(rootPath));
+
+  while (queue.isNotEmpty) {
+    final current = queue.removeFirst();
+    List<FileSystemEntity> entities;
+    try {
+      entities = Directory(current.dirPath).listSync(followLinks: false);
+    } catch (_) {
+      continue;
+    }
+
+    final subDirs = <({String dirPath, String relativeDir})>[];
+    final files = <_SniffedFileInfo>[];
+    for (final entity in entities) {
+      final name = p.basename(entity.path);
+      if (!_isVisibleEntryName(name)) continue;
+      if (entity is Directory) {
+        final normalized = p.normalize(entity.path);
+        if (visited.add(normalized)) {
+          final nextRel = current.relativeDir.isEmpty
+              ? name
+              : '${current.relativeDir}/$name';
+          subDirs.add((dirPath: entity.path, relativeDir: nextRel));
+        }
+      } else if (entity is File && Fmt.isSupportedBookFile(name)) {
+        var size = 0;
+        try {
+          size = entity.statSync().size;
+        } catch (_) {
+          // Keep entry even if stat fails.
+        }
+        files.add(
+          _SniffedFileInfo(
+            path: entity.path,
+            name: name,
+            relativeDir: current.relativeDir,
+            size: size,
+          ),
+        );
+      }
+    }
+    subDirs.sort(
+      (a, b) => a.dirPath.toLowerCase().compareTo(b.dirPath.toLowerCase()),
+    );
+    files.sort((a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()));
+    out.addAll(files);
+    queue.addAll(subDirs);
+  }
+  return out;
 }
 
 class _FolderTile extends StatelessWidget {
@@ -1097,60 +1385,63 @@ class _FolderTile extends StatelessWidget {
     required this.onTap,
   });
 
-  final Directory folder;
+  final _FolderEntry folder;
   final ThemeData theme;
   final AppSurface surface;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final name = p.basename(folder.path);
+    final name = folder.name;
     return Semantics(
       button: true,
       label: '打开文件夹 ${name.isEmpty ? folder.path : name}',
       onTap: onTap,
       excludeSemantics: true,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            child: Row(
-              children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: surface.tint,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(
-                    Icons.folder_rounded,
-                    size: 19,
-                    color: theme.colorScheme.secondary,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    name.isEmpty ? folder.path : name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
-                      color: theme.colorScheme.onSurface,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 1),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              child: Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: surface.tint,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Icons.folder_rounded,
+                      size: 19,
+                      color: theme.colorScheme.secondary,
                     ),
                   ),
-                ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  size: 19,
-                  color: surface.muted.withValues(alpha: 0.7),
-                ),
-              ],
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      name.isEmpty ? folder.path : name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        color: theme.colorScheme.onSurface,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 19,
+                    color: surface.muted.withValues(alpha: 0.7),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -1178,8 +1469,8 @@ class _FileTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final name = p.basename(entry.file.path);
-    final formatTag = Fmt.formatTagForPath(entry.file.path);
+    final name = entry.name;
+    final formatTag = Fmt.formatTagForPath(entry.path);
     final fileIcon = switch (formatTag) {
       'PDF' => Icons.picture_as_pdf_outlined,
       'DOCX' || 'WORD' => Icons.description_outlined,
@@ -1249,6 +1540,8 @@ class _FileTile extends StatelessWidget {
                         const SizedBox(height: 2),
                         Text(
                           meta,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 10.5, color: surface.muted),
                         ),
                       ],

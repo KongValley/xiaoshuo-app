@@ -16,14 +16,32 @@ enum AppSizeClass {
 
 /// Immutable adaptive layout metrics computed from current window dimensions.
 class AppAdaptive {
-  const AppAdaptive._(this.size);
+  const AppAdaptive._(
+    this.size, {
+    this.denseBookshelf = false,
+    this.textScale = 1.0,
+  });
 
-  factory AppAdaptive.of(BuildContext context) =>
-      AppAdaptive._(MediaQuery.sizeOf(context));
+  factory AppAdaptive.of(BuildContext context) => AppAdaptive._(
+        MediaQuery.sizeOf(context),
+        denseBookshelf: Theme.of(context).platform == TargetPlatform.android,
+        textScale: MediaQuery.textScalerOf(context).scale(1.0),
+      );
 
-  factory AppAdaptive.fromSize(Size size) => AppAdaptive._(size);
+  factory AppAdaptive.fromSize(
+    Size size, {
+    bool denseBookshelf = false,
+    double textScale = 1.0,
+  }) =>
+      AppAdaptive._(
+        size,
+        denseBookshelf: denseBookshelf,
+        textScale: textScale,
+      );
 
   final Size size;
+  final bool denseBookshelf;
+  final double textScale;
 
   double get width => size.width;
   double get height => size.height;
@@ -39,11 +57,18 @@ class AppAdaptive {
   bool get isMedium => sizeClass == AppSizeClass.medium;
   bool get isExpanded => sizeClass == AppSizeClass.expanded;
   bool get isTabletOrLarger => width >= 600;
-  bool get showSplitShelfHero => width >= 840;
+  bool get isShortLandscapePhone => isLandscape && height < 520;
+  bool get showSplitShelfHero => width >= 840 && !isShortLandscapePhone;
   bool get useTwoColumnShelfList => width >= 760;
 
   /// Horizontal screen gutter that adapts smoothly across screen sizes.
   double get pagePadding {
+    if (denseBookshelf) {
+      if (isShortLandscapePhone) return 14;
+      if (width < 600) return 12;
+      if (width < 920) return 20;
+      return 24;
+    }
     if (width < 380) return 16;
     if (width < 600) return 20;
     if (width < 920) return 26;
@@ -51,18 +76,62 @@ class AppAdaptive {
   }
 
   double get gridGap {
+    if (denseBookshelf) {
+      if (width < 600) return 9;
+      if (width < 920) return 12;
+      return 16;
+    }
     if (width < 460) return 14;
     if (width < 720) return 18;
     return 22;
   }
 
-  double get gridMainGap => width < 600 ? 20 : 26;
+  double get gridMainGap {
+    if (denseBookshelf) {
+      return (width < 600 || isShortLandscapePhone) ? 10 : 14;
+    }
+    return width < 600 ? 20 : 26;
+  }
 
-  double get shelfGridAspectRatio => width < 600 ? 0.64 : 0.62;
+  double get _extraTextScale => (textScale - 1.0).clamp(0.0, 0.35);
+
+  double get shelfGridAspectRatio {
+    final base = () {
+      if (denseBookshelf) {
+        if (isShortLandscapePhone) return 0.62;
+        if (width < 390) return 0.58;
+        if (width < 600) return 0.63;
+        return 0.58;
+      }
+      return width < 600 ? 0.60 : 0.59;
+    }();
+    if (_extraTextScale <= 0.02) return base;
+    return (base - _extraTextScale * 0.14).clamp(0.50, base);
+  }
+
+  double get shelfListItemExtent {
+    final base = denseBookshelf ? 92.0 : 138.0;
+    if (_extraTextScale <= 0.02) return base;
+    return base + (_extraTextScale * 60.0).roundToDouble();
+  }
+
+  double get shelfTwoColumnListExtent {
+    final base = denseBookshelf ? 90.0 : 126.0;
+    if (_extraTextScale <= 0.02) return base;
+    return base + (_extraTextScale * 56.0).roundToDouble();
+  }
 
   static const double shelfMaxWidth = 1180;
 
   int shelfGridColumns(double contentWidth) {
+    if (denseBookshelf) {
+      if (contentWidth < 300) return 2;
+      if (contentWidth < 520) return 3;
+      if (contentWidth < 720) return 4;
+      if (contentWidth < 920) return 5;
+      if (contentWidth < 1120) return 6;
+      return 7;
+    }
     if (contentWidth < 460) return 2;
     if (contentWidth < 680) return 3;
     if (contentWidth < 940) return 4;

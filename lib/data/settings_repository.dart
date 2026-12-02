@@ -43,11 +43,15 @@ enum ShelfViewMode {
 }
 
 class AppSettings {
+  static const double minUiFontScale = 0.90;
+  static const double maxUiFontScale = 1.20;
+
   const AppSettings({
     this.reader = const ReaderSettings(),
     this.bookSort = BookSort.recent,
     this.themePreference = AppThemePreference.system,
     this.shelfView = ShelfViewMode.grid,
+    this.uiFontScale = 1.0,
     this.lastImportDir,
   });
 
@@ -55,6 +59,7 @@ class AppSettings {
   final BookSort bookSort;
   final AppThemePreference themePreference;
   final ShelfViewMode shelfView;
+  final double uiFontScale;
   final String? lastImportDir;
 
   AppSettings copyWith({
@@ -62,6 +67,7 @@ class AppSettings {
     BookSort? bookSort,
     AppThemePreference? themePreference,
     ShelfViewMode? shelfView,
+    double? uiFontScale,
     String? lastImportDir,
     bool clearImportDir = false,
   }) =>
@@ -70,6 +76,9 @@ class AppSettings {
         bookSort: bookSort ?? this.bookSort,
         themePreference: themePreference ?? this.themePreference,
         shelfView: shelfView ?? this.shelfView,
+        uiFontScale: (uiFontScale ?? this.uiFontScale)
+            .clamp(minUiFontScale, maxUiFontScale)
+            .toDouble(),
         lastImportDir:
             clearImportDir ? null : (lastImportDir ?? this.lastImportDir),
       );
@@ -80,19 +89,24 @@ class AppSettings {
         'bookSort': bookSort.name,
         'themePreference': themePreference.name,
         'shelfView': shelfView.name,
+        'uiFontScale': uiFontScale,
         'lastImportDir': lastImportDir,
       };
 
-  factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
-        reader: ReaderSettings.fromJson(
-          (json['reader'] as Map?)?.cast<String, dynamic>(),
-        ),
-        bookSort: BookSort.fromName(json['bookSort'] as String?),
-        themePreference:
-            AppThemePreference.fromName(json['themePreference'] as String?),
-        shelfView: ShelfViewMode.fromName(json['shelfView'] as String?),
-        lastImportDir: json['lastImportDir'] as String?,
-      );
+  factory AppSettings.fromJson(Map<String, dynamic> json) {
+    final rawUiScale = (json['uiFontScale'] as num?)?.toDouble() ?? 1.0;
+    return AppSettings(
+      reader: ReaderSettings.fromJson(
+        (json['reader'] as Map?)?.cast<String, dynamic>(),
+      ),
+      bookSort: BookSort.fromName(json['bookSort'] as String?),
+      themePreference:
+          AppThemePreference.fromName(json['themePreference'] as String?),
+      shelfView: ShelfViewMode.fromName(json['shelfView'] as String?),
+      uiFontScale: rawUiScale.clamp(minUiFontScale, maxUiFontScale).toDouble(),
+      lastImportDir: json['lastImportDir'] as String?,
+    );
+  }
 }
 
 class SettingsRepository extends ChangeNotifier {
@@ -142,6 +156,18 @@ class SettingsRepository extends ChangeNotifier {
 
   void updateShelfView(ShelfViewMode view) {
     _settings = _settings.copyWith(shelfView: view);
+    notifyListeners();
+    _scheduleSave();
+  }
+
+  void updateUiFontScale(double scale) {
+    final normalized = double.parse(
+      scale
+          .clamp(AppSettings.minUiFontScale, AppSettings.maxUiFontScale)
+          .toStringAsFixed(2),
+    );
+    if ((normalized - _settings.uiFontScale).abs() < 0.001) return;
+    _settings = _settings.copyWith(uiFontScale: normalized);
     notifyListeners();
     _scheduleSave();
   }

@@ -9,6 +9,7 @@ import '../../core/theme.dart';
 import '../../data/models/book.dart';
 import '../../data/models/chapter.dart';
 import '../../data/models/reader_settings.dart';
+import '../../data/txt/reflower.dart';
 import 'paginator.dart';
 
 class ReaderPosition {
@@ -117,6 +118,7 @@ class ReaderController extends ChangeNotifier {
   Size _layout = Size.zero;
   String? _layoutKey;
   final Map<int, List<PageSlice>> _pageCache = {};
+  final Map<int, ReflowedChapterResult> _reflowCache = {};
   bool _hasLaidOut = false;
   bool _disposed = false;
   late final int _initialOffset;
@@ -146,9 +148,13 @@ class ReaderController extends ChangeNotifier {
 
   String _metaFor(int index) => '共 ${Fmt.number(chapters[index].length)} 字';
 
+  int _rawOffsetFor(int chapterIdx, int viewOffset) =>
+      chapters[chapterIdx].start +
+      _reflowedForChapter(chapterIdx).viewToRaw(viewOffset);
+
   int get absoluteOffset {
     if (_pages.isEmpty) return _initialOffset;
-    return chapter.start + _pages[_pageIndex].start;
+    return _rawOffsetFor(_chapterIndex, _pages[_pageIndex].start);
   }
 
   int get offsetInChapter {
@@ -162,7 +168,9 @@ class ReaderController extends ChangeNotifier {
     if (content.isEmpty) return 0;
     if (isLastPageOfBookFor(spread: spread)) return 1;
     final idx = spread ? (_pageIndex & ~1) : _pageIndex;
-    final offset = _pages.isEmpty ? _initialOffset : chapter.start + _pages[idx].start;
+    final offset = _pages.isEmpty
+        ? _initialOffset
+        : _rawOffsetFor(_chapterIndex, _pages[idx].start);
     return (offset / content.length).clamp(0.0, 1.0);
   }
 
@@ -219,9 +227,9 @@ class ReaderController extends ChangeNotifier {
     if (leftIdx < 0 || leftIdx >= _pages.length) return null;
     final rightIdx =
         spread && leftIdx + 1 < _pages.length ? leftIdx + 1 : leftIdx;
-    final chStart = chapter.start;
-    final start = chStart + _pages[leftIdx].start;
-    final end = chStart + _pages[rightIdx].end;
+    final start = _rawOffsetFor(_chapterIndex, _pages[leftIdx].start);
+    final rawEnd = _rawOffsetFor(_chapterIndex, _pages[rightIdx].end);
+    final end = math.max(start + 1, rawEnd);
     final snap = _snapshotAt(_chapterIndex, leftIdx, pages: _pages);
     if (snap == null) return null;
     return (
@@ -351,17 +359,19 @@ class ReaderController extends ChangeNotifier {
     if (targetPages.isEmpty || pageIdx < 0 || pageIdx >= targetPages.length) {
       return null;
     }
-    final targetChapter = chapters[chapterIdx];
+    final reflowed = _reflowedForChapter(chapterIdx);
     final page = targetPages[pageIdx];
-    final start = targetChapter.start + page.start;
-    final end = targetChapter.start + page.end;
-    if (start < 0 || end > content.length || start >= end) return null;
+    if (page.start < 0 ||
+        page.end > reflowed.text.length ||
+        page.start >= page.end) {
+      return null;
+    }
     return ReaderPageSnapshot(
       chapterIndex: chapterIdx,
       pageIndex: pageIdx,
       chapterTitle: _headerTitleFor(chapterIdx),
       meta: _metaFor(chapterIdx),
-      body: content.substring(start, end),
+      body: reflowed.text.substring(page.start, page.end),
       isFirstPage: pageIdx == 0,
     );
   }
@@ -384,7 +394,10 @@ class ReaderController extends ChangeNotifier {
   }
 
   void applySettings(ReaderSettings settings) {
-    final layoutChanged = settings.fontSize != _settings.fontSize ||
+    final reflowChanged =
+        settings.paragraphReflow != _settings.paragraphReflow;
+    final layoutChanged = reflowChanged ||
+        settings.fontSize != _settings.fontSize ||
         settings.lineHeight != _settings.lineHeight ||
         settings.font != _settings.font;
     if (!layoutChanged &&
@@ -398,7 +411,7 @@ class ReaderController extends ChangeNotifier {
     _settings = settings;
     if (layoutChanged && _hasLaidOut && _layout.width >= 48) {
       _layoutKey = _keyFor(_layout);
-      _cacheClear();
+      _cacheClear(clearReflow: reflowChanged);
       _pages = _pagesForChapter(_chapterIndex);
       _pageIndex = _pageIndexForAnchor(anchor);
     }
@@ -571,21 +584,38 @@ class ReaderController extends ChangeNotifier {
 
   String _keyFor(Size size) =>
       '${size.width.toStringAsFixed(2)}x${size.height.toStringAsFixed(2)}'
-      '|${_settings.fontSize}|${_settings.lineHeight}|${_settings.font.name}';
+      '|${_settings.fontSize}|${_settings.lineHeight}|${_settings.font.name}'
+      '|${_settings.paragraphReflow.name}';
 
-  void _cacheClear() => _pageCache.clear();
+  void _cacheClear({bool clearReflow = true}) {
+    _pageCache.clear();
+    if (clearReflow) _reflowCache.clear();
+  }
+
+  ReflowedChapterResult _reflowedForChapter(int index) {
+    final cached = _reflowCache[index];
+    if (cached != null) return cached;
+    final chapter = chapters[index];
+    final raw = content.substring(
+      chapter.start.clamp(0, content.length).toInt(),
+      chapter.end.clamp(0, content.length).toInt(),
+    );
+    final result = ParagraphReflower.reflowChapter(
+      raw,
+      mode: _settings.paragraphReflow,
+    );
+    if (_reflowCache.length > 24) _reflowCache.clear();
+    _reflowCache[index] = result;
+    return result;
+  }
 
   List<PageSlice> _pagesForChapter(int index) {
     final cached = _pageCache[index];
     if (cached != null) return cached;
     if (_layout.width < 48) return const [];
-    final chapter = chapters[index];
-    final body = content.substring(
-      chapter.start.clamp(0, content.length).toInt(),
-      chapter.end.clamp(0, content.length).toInt(),
-    );
+    final reflowed = _reflowedForChapter(index);
     final pages = Paginator.paginate(
-      text: body,
+      text: reflowed.text,
       bodyStyle: bodyStyle,
       width: _layout.width,
       // Keep a couple of pixels of slack so painted glyphs never spill into
@@ -605,8 +635,11 @@ class ReaderController extends ChangeNotifier {
     final pages = forPages ?? _pages;
     if (pages.isEmpty) return 0;
     final chapter = chapters[_chapterIndex];
-    final relative = (absoluteAnchor - chapter.start)
-        .clamp(0, math.max(0, chapter.end - chapter.start - 1));
+    final reflowed = _reflowedForChapter(_chapterIndex);
+    final rawRelative = (absoluteAnchor - chapter.start)
+        .clamp(0, math.max(0, chapter.end - chapter.start - 1))
+        .toInt();
+    final relative = reflowed.rawToView(rawRelative);
     var low = 0;
     var high = pages.length - 1;
     while (low < high) {

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../data/models/reader_settings.dart';
 
@@ -7,6 +8,22 @@ class AppTheme {
   AppTheme._();
 
   static const Color seed = Color(0xFF785233);
+
+  /// Transparent edge-to-edge system bar style tailored to modern Android/HyperOS
+  /// displays so status bar icons and the bottom gesture pill blend seamlessly.
+  static SystemUiOverlayStyle overlayStyle(Brightness brightness) {
+    final isDark = brightness == Brightness.dark;
+    return SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarDividerColor: Colors.transparent,
+      statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+      statusBarBrightness: brightness,
+      systemNavigationBarIconBrightness:
+          isDark ? Brightness.light : Brightness.dark,
+      systemNavigationBarContrastEnforced: false,
+    );
+  }
 
   static ThemeData light() {
     final scheme = ColorScheme.fromSeed(

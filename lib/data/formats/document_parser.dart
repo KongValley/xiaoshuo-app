@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -11,6 +10,7 @@ import 'package:unseal/unseal.dart' as unseal;
 import '../../core/formatters.dart';
 import '../models/chapter.dart';
 import '../txt/parser.dart';
+import '../txt/reflower.dart';
 import 'legacy_doc_parser.dart';
 
 /// Parses TXT, EPUB, MOBI/AZW/AZW3, Word (`.docx`/`.doc`), and PDF files
@@ -218,9 +218,10 @@ class DocumentParser {
     final chapters = <Chapter>[];
 
     for (final group in splitGroups) {
-      if (group.body.isEmpty) continue;
+      final reflowedBody = ParagraphReflower.reflowParagraphList(group.body);
+      if (reflowedBody.isEmpty) continue;
       final start = content.length;
-      for (final paragraph in group.body) {
+      for (final paragraph in reflowedBody) {
         content.write('\u3000\u3000');
         content.write(paragraph);
         content.write('\n');
@@ -597,12 +598,9 @@ class DocumentParser {
     List<String> paragraphs, {
     required String fallbackTitle,
   }) {
-    // Feed clean paragraphs through TxtParser's regex chapter recognizer without
-    // losing indentation by temporarily formatting unindented lines separated by
-    // blank lines.
-    final rawText = paragraphs.join('\n\n');
-    final parsed = TxtParser.parse(
-      Uint8List.fromList(utf8.encode(rawText)),
+    final cleaned = ParagraphReflower.reflowParagraphList(paragraphs);
+    final parsed = TxtParser.parseParagraphs(
+      cleaned,
       fileName: '$fallbackTitle.txt',
     );
     if (parsed.chapters.length < 2) return const [];

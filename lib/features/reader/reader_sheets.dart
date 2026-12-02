@@ -933,10 +933,14 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
                       valueLabel: '${_settings.fontSize.toStringAsFixed(0)} pt',
                       palette: palette,
                       value: _settings.fontSize,
-                      min: 14,
-                      max: 32,
+                      min: ReaderSettings.minFontSize,
+                      max: ReaderSettings.maxFontSize,
                       step: 1,
-                      divisions: 18,
+                      divisions: (ReaderSettings.maxFontSize -
+                              ReaderSettings.minFontSize)
+                          .round(),
+                      presets: const [15.0, 19.0, 23.0, 28.0],
+                      presetSuffix: 'pt',
                       onChanged: (value) =>
                           _update(_settings.copyWith(fontSize: value)),
                     ),
@@ -988,6 +992,34 @@ class _ReaderSettingsSheetState extends State<ReaderSettingsSheet> {
                               onTap: () => _update(
                                 _settings.copyWith(
                                   pageTurn: PageTurnMode.values[i],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    _sectionLabel('段落重排', palette),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        for (var i = 0;
+                            i < ParagraphReflowMode.values.length;
+                            i++) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          Expanded(
+                            child: _OptionPill(
+                              label: ParagraphReflowMode.values[i].label,
+                              subtitle:
+                                  ParagraphReflowMode.values[i].description,
+                              selected: ParagraphReflowMode.values[i] ==
+                                  _settings.paragraphReflow,
+                              palette: palette,
+                              onTap: () => _update(
+                                _settings.copyWith(
+                                  paragraphReflow:
+                                      ParagraphReflowMode.values[i],
                                 ),
                               ),
                             ),
@@ -1253,6 +1285,8 @@ class _StepperSliderRow extends StatelessWidget {
     required this.step,
     required this.divisions,
     required this.onChanged,
+    this.presets = const [],
+    this.presetSuffix = '',
   });
 
   final String label;
@@ -1264,6 +1298,8 @@ class _StepperSliderRow extends StatelessWidget {
   final double step;
   final int divisions;
   final ValueChanged<double> onChanged;
+  final List<double> presets;
+  final String presetSuffix;
 
   @override
   Widget build(BuildContext context) {
@@ -1272,7 +1308,30 @@ class _StepperSliderRow extends StatelessWidget {
         Row(
           children: [
             Text(label, style: TextStyle(fontSize: 13, color: palette.muted)),
-            const Spacer(),
+            if (presets.isNotEmpty) ...[
+              const SizedBox(width: 10),
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < presets.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 5),
+                        _InlinePresetChip(
+                          label:
+                              '${presets[i].toStringAsFixed(0)}$presetSuffix',
+                          selected: (value - presets[i]).abs() < 0.5,
+                          palette: palette,
+                          onTap: () => onChanged(presets[i]),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+            ] else
+              const Spacer(),
             Text(
               valueLabel,
               style: TextStyle(
@@ -1323,6 +1382,49 @@ class _StepperSliderRow extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+}
+
+class _InlinePresetChip extends StatelessWidget {
+  const _InlinePresetChip({
+    required this.label,
+    required this.selected,
+    required this.palette,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final ReaderPalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: selected
+              ? palette.accent.withValues(alpha: 0.14)
+              : palette.top.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? palette.accent : palette.divider,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            color: selected ? palette.accent : palette.muted,
+          ),
+        ),
+      ),
     );
   }
 }

@@ -2,9 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:shijuan_reader/data/library_repository.dart';
 import 'package:shijuan_reader/data/models/book.dart';
-import 'package:path/path.dart' as p;
+import 'package:shijuan_reader/data/models/chapter.dart';
+import 'package:shijuan_reader/data/models/reader_settings.dart';
 
 /// A tiny two-chapter novel.
 File writeSample(Directory dir) {
@@ -271,6 +273,63 @@ void main() {
       } finally {
         reopened.dispose();
       }
+    } finally {
+      library.dispose();
+    }
+  });
+
+  test('reformatBook repairs pre-imported messy chapters and preserves progress', () async {
+    final library = LibraryRepository(root: root, parseInIsolate: false);
+    try {
+      await library.init();
+      final (book, _) = await importSample(library);
+      await library.flush();
+
+      // Overwrite stored content with an uncleaned legacy messy payload inside ch1.
+      const legacyBody =
+          '　　当天下午，\n'
+          '　　第一段话没有说完。\n'
+          '　　说说520免费小说阅读_www.shuoshuo520.com\n'
+          '🍎 第2章 隐藏的新章\n'
+          '　　第二章正文非常长，足够构成完整章节内容。\n';
+      final dir = Directory(p.join(root.path, 'books', book.id));
+      File(p.join(dir.path, 'content.txt.gz'))
+          .writeAsBytesSync(gzip.encode(utf8.encode(legacyBody)), flush: true);
+      File(p.join(dir.path, 'chapters.json')).writeAsStringSync(
+        jsonEncode(
+          const ChapterIndex(
+            totalChars: 92,
+            chapters: [Chapter(title: '第1章 旧章', start: 0, end: 92)],
+          ).toJson(),
+        ),
+        flush: true,
+      );
+
+      library.saveProgress(
+        book.id,
+        chapterIndex: 0,
+        charOffset: 70,
+        percent: 0.75,
+        chapterTitle: '第1章 旧章',
+      );
+      await library.flush();
+
+      final updated = await library.reformatBook(
+        library.books.single,
+        mode: ParagraphReflowMode.smart,
+      );
+      expect(updated, isNotNull);
+      expect(updated!.chapterCount, 2);
+
+      final reloadedText = await library.loadBookText(updated);
+      expect(reloadedText.chapters.map((c) => c.title).toList(), [
+        '第1章 旧章',
+        '第2章 隐藏的新章',
+      ]);
+      expect(reloadedText.content, contains('当天下午，第一段话没有说完。'));
+      expect(reloadedText.content, isNot(contains('shuoshuo520')));
+      expect(updated.progress.chapterIndex, 1);
+      expect(updated.lastChapterTitle, '第2章 隐藏的新章');
     } finally {
       library.dispose();
     }

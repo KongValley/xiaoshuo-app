@@ -1,6 +1,9 @@
 /// Reader appearance settings. These are shared by every book and persisted in
 /// `<dataDir>/settings.json`.
 class ReaderSettings {
+  static const double minFontSize = 12.0;
+  static const double maxFontSize = 36.0;
+
   const ReaderSettings({
     this.fontSize = 19,
     this.lineHeight = 1.8,
@@ -9,6 +12,7 @@ class ReaderSettings {
     this.pageTurn = PageTurnMode.cover,
     this.margin = ReaderMarginLevel.standard,
     this.pageLayout = ReaderPageLayout.auto,
+    this.paragraphReflow = ParagraphReflowMode.smart,
   });
 
   final double fontSize;
@@ -18,6 +22,7 @@ class ReaderSettings {
   final PageTurnMode pageTurn;
   final ReaderMarginLevel margin;
   final ReaderPageLayout pageLayout;
+  final ParagraphReflowMode paragraphReflow;
 
   ReaderSettings copyWith({
     double? fontSize,
@@ -27,15 +32,17 @@ class ReaderSettings {
     PageTurnMode? pageTurn,
     ReaderMarginLevel? margin,
     ReaderPageLayout? pageLayout,
+    ParagraphReflowMode? paragraphReflow,
   }) =>
       ReaderSettings(
-        fontSize: (fontSize ?? this.fontSize).clamp(14.0, 32.0),
+        fontSize: (fontSize ?? this.fontSize).clamp(minFontSize, maxFontSize),
         lineHeight: (lineHeight ?? this.lineHeight).clamp(1.3, 2.4),
         font: font ?? this.font,
         theme: theme ?? this.theme,
         pageTurn: pageTurn ?? this.pageTurn,
         margin: margin ?? this.margin,
         pageLayout: pageLayout ?? this.pageLayout,
+        paragraphReflow: paragraphReflow ?? this.paragraphReflow,
       );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -46,13 +53,16 @@ class ReaderSettings {
         'pageTurn': pageTurn.name,
         'margin': margin.name,
         'pageLayout': pageLayout.name,
+        'paragraphReflow': paragraphReflow.name,
       };
 
   factory ReaderSettings.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const ReaderSettings();
+    final rawFontSize = (json['fontSize'] as num?)?.toDouble() ?? 19;
+    final rawLineHeight = (json['lineHeight'] as num?)?.toDouble() ?? 1.8;
     return ReaderSettings(
-      fontSize: (json['fontSize'] as num?)?.toDouble() ?? 19,
-      lineHeight: (json['lineHeight'] as num?)?.toDouble() ?? 1.8,
+      fontSize: rawFontSize.clamp(minFontSize, maxFontSize).toDouble(),
+      lineHeight: rawLineHeight.clamp(1.3, 2.4).toDouble(),
       font: ReaderFontId.values.firstWhere(
         (value) => value.name == json['font'],
         orElse: () => ReaderFontId.wenkai,
@@ -72,6 +82,10 @@ class ReaderSettings {
       pageLayout: ReaderPageLayout.values.firstWhere(
         (value) => value.name == json['pageLayout'],
         orElse: () => ReaderPageLayout.auto,
+      ),
+      paragraphReflow: ParagraphReflowMode.values.firstWhere(
+        (value) => value.name == json['paragraphReflow'],
+        orElse: () => ParagraphReflowMode.smart,
       ),
     );
   }
@@ -136,6 +150,16 @@ enum ReaderPageLayout {
   doublePage('双页', '对开书卷');
 
   const ReaderPageLayout(this.label, this.description);
+  final String label;
+  final String description;
+}
+
+enum ParagraphReflowMode {
+  smart('智能重排', '断行合并·净杂'),
+  compact('紧凑重排', '合并短叙事段'),
+  original('原始分段', '保持原有断段');
+
+  const ParagraphReflowMode(this.label, this.description);
   final String label;
   final String description;
 }

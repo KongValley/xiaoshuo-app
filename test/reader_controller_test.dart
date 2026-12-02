@@ -147,6 +147,62 @@ void main() {
     restored.dispose();
   });
 
+  testWidgets('applies live paragraph reflow modes while preserving anchors', (
+    tester,
+  ) async {
+    const messyBody =
+        '　　当天下午，\n'
+        '　　他站在窗前，\n'
+        '　　望着外面的长街。\n'
+        '　　风停了。\n'
+        '　　天黑了。\n'
+        '　　“走吧。”\n'
+        '　　赵叔轻声道。说说520免费小说阅读_www.shuoshuo520.com\n';
+    final book = Book(
+      id: 'messy',
+      title: '重排测试',
+      author: '',
+      fileName: '重排测试.txt',
+      encoding: 'UTF-8',
+      charCount: messyBody.length,
+      chapterCount: 1,
+      fileSize: messyBody.length,
+      importedAt: DateTime(2026, 1, 1),
+      lastOpenedAt: DateTime(2026, 1, 1),
+      lastChapterTitle: '第一章',
+      progress: const ReadingProgress(),
+    );
+    final controller = ReaderController(
+      book: book,
+      content: messyBody,
+      chapters: [const Chapter(title: '第一章', start: 0, end: messyBody.length)],
+      settings: const ReaderSettings(paragraphReflow: ParagraphReflowMode.original),
+      onProgress: (_) {},
+    );
+    controller.ensureLayout(_size);
+
+    final origBody = controller.snapshot()!.body;
+    expect(origBody, contains('当天下午，\n　　他站在窗前'));
+    expect(origBody, contains('shuoshuo520'));
+
+    controller.applySettings(
+      const ReaderSettings(paragraphReflow: ParagraphReflowMode.smart),
+    );
+    final smartBody = controller.snapshot()!.body;
+    expect(smartBody, contains('当天下午，他站在窗前，望着外面的长街。'));
+    expect(smartBody, contains('风停了。\n　　天黑了。'));
+    expect(smartBody, isNot(contains('shuoshuo520')));
+
+    controller.applySettings(
+      const ReaderSettings(paragraphReflow: ParagraphReflowMode.compact),
+    );
+    final compactBody = controller.snapshot()!.body;
+    expect(compactBody, contains('风停了。天黑了。'));
+    expect(compactBody, contains('\n　　“走吧。”\n'));
+
+    controller.dispose();
+  });
+
   testWidgets('lays out the neighbouring chapters once the reader is idle', (
     tester,
   ) async {

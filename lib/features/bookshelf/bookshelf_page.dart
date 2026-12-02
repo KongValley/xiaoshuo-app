@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
@@ -18,9 +20,70 @@ import '../../data/native_import.dart';
 import '../../data/settings_repository.dart';
 import '../../data/stats_repository.dart';
 import '../import/file_browser_page.dart';
+import '../import/import_manifest_page.dart';
 import '../reader/reader_page.dart';
 import 'book_card.dart';
+import 'font_settings_sheet.dart';
 import 'journey_sheet.dart';
+
+enum _ShelfStatusFilter {
+  all('全部'),
+  reading('在读'),
+  unread('未读'),
+  finished('已读完');
+
+  const _ShelfStatusFilter(this.label);
+  final String label;
+}
+
+class _ImportProgressState {
+  const _ImportProgressState({
+    required this.status,
+    required this.progress,
+    required this.completed,
+    required this.total,
+    this.cancelling = false,
+    this.cancellable = false,
+  });
+
+  final String status;
+  final double? progress;
+  final int completed;
+  final int total;
+  final bool cancelling;
+  final bool cancellable;
+
+  _ImportProgressState copyWith({
+    String? status,
+    double? progress,
+    int? completed,
+    int? total,
+    bool? cancelling,
+    bool? cancellable,
+  }) =>
+      _ImportProgressState(
+        status: status ?? this.status,
+        progress: progress ?? this.progress,
+        completed: completed ?? this.completed,
+        total: total ?? this.total,
+        cancelling: cancelling ?? this.cancelling,
+        cancellable: cancellable ?? this.cancellable,
+      );
+}
+
+class _ShelfCounts {
+  const _ShelfCounts({
+    required this.all,
+    required this.reading,
+    required this.unread,
+    required this.finished,
+  });
+
+  final int all;
+  final int reading;
+  final int unread;
+  final int finished;
+}
 
 class BookshelfPage extends StatefulWidget {
   const BookshelfPage({
@@ -44,14 +107,35 @@ class _BookshelfPageState extends State<BookshelfPage> {
   late final Listenable _listenable;
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
+  final ScrollController _scrollController = ScrollController();
+  final ValueNotifier<bool> _showBackToTop = ValueNotifier<bool>(false);
+  final ValueNotifier<_ImportProgressState?> _importState =
+      ValueNotifier<_ImportProgressState?>(null);
+
+  Timer? _searchDebounce;
+  ImportCancelToken? _importCancelToken;
+  bool _scanCancelRequested = false;
 
   bool _searchOpen = false;
   String _searchQuery = '';
+  _ShelfStatusFilter _statusFilter = _ShelfStatusFilter.all;
   bool _selectionMode = false;
   final Set<String> _selectedIds = <String>{};
-  bool _importing = false;
-  String _importStatus = '';
-  double? _importProgress;
+
+  // Memoized derived shelf view data keyed by library revision & sort/filter.
+  int _cachedRev = -1;
+  BookSort? _cachedSort;
+  List<Book> _cachedSorted = const [];
+  Book? _cachedSpotlight;
+  int _cachedTotalChars = 0;
+  _ShelfCounts _cachedCounts =
+      const _ShelfCounts(all: 0, reading: 0, unread: 0, finished: 0);
+  List<String>? _cachedHaystacks;
+
+  List<Book>? _cachedFilteredSource;
+  String _cachedFilterQuery = '';
+  _ShelfStatusFilter _cachedFilterStatus = _ShelfStatusFilter.all;
+  List<Book> _cachedFiltered = const [];
 
   @override
   void initState() {
@@ -64,6 +148,7 @@ class _BookshelfPageState extends State<BookshelfPage> {
       unawaited(_stats.init());
     }
     _listenable = Listenable.merge([widget.library, widget.settings, _stats]);
+    _scrollController.addListener(_onShelfScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final recovery = widget.library.recovery;
@@ -80,51 +165,186 @@ class _BookshelfPageState extends State<BookshelfPage> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    _importCancelToken?.cancel();
+    _scrollController
+      ..removeListener(_onShelfScroll)
+      ..dispose();
+    _showBackToTop.dispose();
+    _importState.dispose();
     _searchController.dispose();
     _searchFocus.dispose();
     if (_ownsStats) _stats.dispose();
     super.dispose();
   }
 
-  List<Book> _sortedBooks() {
-    final books = List<Book>.from(widget.library.books);
-    switch (widget.settings.settings.bookSort) {
+  void _onShelfScroll() {
+    if (!_scrollController.hasClients) return;
+    final show = _scrollController.offset > 720;
+    if (show != _showBackToTop.value) {
+      _showBackToTop.value = show;
+    }
+  }
+
+  void _scrollToTop() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.offset > 2200) {
+      _scrollController.jumpTo(1600);
+    }
+    _scrollController.animateTo(
+      0,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _ensureShelfCache() {
+    final rev = widget.library.revision;
+    final sort = widget.settings.settings.bookSort;
+    if (_cachedRev == rev && _cachedSort == sort) return;
+
+    final raw = widget.library.books;
+    final sorted = List<Book>.from(raw);
+    switch (sort) {
       case BookSort.recent:
-        books.sort((a, b) => b.lastOpenedAt.compareTo(a.lastOpenedAt));
+        sorted.sort((a, b) => b.lastOpenedAt.compareTo(a.lastOpenedAt));
         break;
       case BookSort.imported:
-        books.sort((a, b) => b.importedAt.compareTo(a.importedAt));
+        sorted.sort((a, b) => b.importedAt.compareTo(a.importedAt));
         break;
       case BookSort.title:
-        books.sort(
-          (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
-        );
+        final keyed = [
+          for (final b in raw) (book: b, key: b.title.toLowerCase()),
+        ]..sort((a, b) => a.key.compareTo(b.key));
+        for (var i = 0; i < keyed.length; i++) {
+          sorted[i] = keyed[i].book;
+        }
         break;
     }
-    return books;
+
+    var totalChars = 0;
+    var reading = 0;
+    var unread = 0;
+    var finished = 0;
+    Book? spotlight;
+    final validIds = HashSet<String>();
+
+    for (final book in sorted) {
+      validIds.add(book.id);
+      totalChars += book.charCount;
+      if (!book.progress.isStarted) {
+        unread++;
+      } else {
+        if (book.progress.percent >= 0.999) {
+          finished++;
+        } else {
+          reading++;
+        }
+        if (sort == BookSort.recent) {
+          spotlight ??= book;
+        } else if (spotlight == null ||
+            book.lastOpenedAt.isAfter(spotlight.lastOpenedAt)) {
+          spotlight = book;
+        }
+      }
+    }
+
+    _cachedRev = rev;
+    _cachedSort = sort;
+    _cachedSorted = sorted;
+    _cachedSpotlight = spotlight;
+    _cachedTotalChars = totalChars;
+    _cachedCounts = _ShelfCounts(
+      all: sorted.length,
+      reading: reading,
+      unread: unread,
+      finished: finished,
+    );
+    _cachedHaystacks = null;
+    _cachedFilteredSource = null;
+
+    if (_selectedIds.isNotEmpty) {
+      _selectedIds.removeWhere((id) => !validIds.contains(id));
+    }
   }
 
-  List<Book> _filterBooks(List<Book> books) {
+  List<Book> _getFilteredBooks() {
+    if (identical(_cachedFilteredSource, _cachedSorted) &&
+        _cachedFilterQuery == _searchQuery &&
+        _cachedFilterStatus == _statusFilter) {
+      return _cachedFiltered;
+    }
+
     final query = _searchQuery.trim().toLowerCase();
-    if (query.isEmpty) return books;
-    return [
-      for (final book in books)
-        if (book.title.toLowerCase().contains(query) ||
-            book.displayAuthor.toLowerCase().contains(query) ||
-            book.lastChapterTitle.toLowerCase().contains(query))
-          book,
-    ];
+    final hasQuery = query.isNotEmpty;
+    final status = _statusFilter;
+
+    if (!hasQuery && status == _ShelfStatusFilter.all) {
+      _cachedFilteredSource = _cachedSorted;
+      _cachedFilterQuery = _searchQuery;
+      _cachedFilterStatus = status;
+      _cachedFiltered = _cachedSorted;
+      return _cachedFiltered;
+    }
+
+    List<String>? haystacks;
+    if (hasQuery) {
+      haystacks = _cachedHaystacks ??= [
+        for (final book in _cachedSorted)
+          '${book.title}\n${book.displayAuthor}\n${book.lastChapterTitle}'
+              .toLowerCase(),
+      ];
+    }
+
+    final out = <Book>[];
+    for (var i = 0; i < _cachedSorted.length; i++) {
+      final book = _cachedSorted[i];
+      if (!_matchesStatusFilter(book, status)) continue;
+      if (hasQuery && !haystacks![i].contains(query)) continue;
+      out.add(book);
+    }
+
+    _cachedFilteredSource = _cachedSorted;
+    _cachedFilterQuery = _searchQuery;
+    _cachedFilterStatus = status;
+    _cachedFiltered = out;
+    return out;
   }
 
-  Book? _spotlightBook(List<Book> sortedBooks) {
-    if (_searchQuery.trim().isNotEmpty) return null;
-    final started = sortedBooks.where((b) => b.progress.isStarted).toList();
-    if (started.isEmpty) return null;
-    started.sort((a, b) => b.lastOpenedAt.compareTo(a.lastOpenedAt));
-    return started.first;
+  bool _matchesStatusFilter(Book book, _ShelfStatusFilter filter) {
+    switch (filter) {
+      case _ShelfStatusFilter.all:
+        return true;
+      case _ShelfStatusFilter.reading:
+        return book.progress.isStarted && book.progress.percent < 0.999;
+      case _ShelfStatusFilter.unread:
+        return !book.progress.isStarted;
+      case _ShelfStatusFilter.finished:
+        return book.progress.isStarted && book.progress.percent >= 0.999;
+    }
+  }
+
+  Book? _activeSpotlight() {
+    if (_searchQuery.trim().isNotEmpty || _statusFilter != _ShelfStatusFilter.all) {
+      return null;
+    }
+    return _cachedSpotlight;
+  }
+
+  void _onSearchChanged(String value) {
+    _searchDebounce?.cancel();
+    if (_cachedSorted.length <= 500 || value.trim().isEmpty) {
+      setState(() => _searchQuery = value);
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 90), () {
+      if (!mounted) return;
+      setState(() => _searchQuery = value);
+    });
   }
 
   void _toggleSearch() {
+    _searchDebounce?.cancel();
     setState(() {
       _searchOpen = !_searchOpen;
       if (!_searchOpen) {
@@ -137,6 +357,16 @@ class _BookshelfPageState extends State<BookshelfPage> {
         if (mounted) _searchFocus.requestFocus();
       });
     }
+  }
+
+  void _clearSearchAndFilters() {
+    _searchDebounce?.cancel();
+    setState(() {
+      _searchQuery = '';
+      _searchController.clear();
+      _searchOpen = false;
+      _statusFilter = _ShelfStatusFilter.all;
+    });
   }
 
   void _cycleTheme() {
@@ -154,18 +384,14 @@ class _BookshelfPageState extends State<BookshelfPage> {
   }
 
   Future<void> _openImportBrowser() async {
-    if (_importing) return;
+    if (_importState.value != null) return;
     if (Platform.isAndroid) {
-      try {
-        final paths = await NativeImport.pickTxtFiles();
-        if (!mounted || paths.isEmpty) return;
-        await _importFiles(paths);
-      } catch (error) {
-        if (!mounted) return;
-        _showSnack('无法打开系统文件选择器：$error');
-      }
+      final mode = await _showAndroidImportSheet();
+      if (!mounted || mode == null) return;
+      await _startAndroidImport(folderMode: mode == _AndroidImportMode.folder);
       return;
     }
+    String? pickedImportDir;
     final paths = await Navigator.of(context).push<List<String>>(
       PageRouteBuilder<List<String>>(
         transitionDuration: const Duration(milliseconds: 260),
@@ -173,6 +399,8 @@ class _BookshelfPageState extends State<BookshelfPage> {
         pageBuilder: (context, animation, secondaryAnimation) =>
             FileBrowserPage(
           initialDirectory: widget.settings.settings.lastImportDir,
+          knownBookKeys: widget.library.buildDedupKeySet(),
+          onImportDirectoryPicked: (dir) => pickedImportDir ??= dir,
         ),
         transitionsBuilder: (context, animation, secondaryAnimation, child) {
           final curved = CurvedAnimation(
@@ -194,64 +422,312 @@ class _BookshelfPageState extends State<BookshelfPage> {
       ),
     );
     if (!mounted || paths == null || paths.isEmpty) return;
-    await _importFiles(paths);
+    await _importFiles(paths, preferredImportDir: pickedImportDir);
   }
 
-  Future<void> _importFiles(List<String> paths) async {
-    setState(() {
-      _importing = true;
-      _importProgress = 0;
-      _importStatus = paths.length == 1
+  Future<_AndroidImportMode?> _showAndroidImportSheet() {
+    return showModalBottomSheet<_AndroidImportMode>(
+      context: context,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        final surface = theme.extension<AppSurface>()!;
+        return Material(
+          color: surface.card,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: surface.muted.withValues(alpha: 0.35),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  '导入本地书籍',
+                  style: AppTheme.serif(20, color: theme.colorScheme.onSurface),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '支持 TXT、EPUB、MOBI、AZW3、PDF、Word，大批量可整文件夹导入',
+                  style: TextStyle(fontSize: 12, color: surface.muted),
+                ),
+                const SizedBox(height: 16),
+                _AndroidImportOptionTile(
+                  icon: Icons.insert_drive_file_outlined,
+                  title: '选择书籍文件',
+                  subtitle: '调用系统文件选择器，支持多选',
+                  theme: theme,
+                  surface: surface,
+                  onTap: () => Navigator.of(sheetContext)
+                      .pop(_AndroidImportMode.files),
+                ),
+                const SizedBox(height: 10),
+                _AndroidImportOptionTile(
+                  icon: Icons.folder_copy_outlined,
+                  title: '导入整个文件夹',
+                  subtitle: '自动嗅探目录及子目录内书籍并生成导入清单，确认后再导入',
+                  theme: theme,
+                  surface: surface,
+                  onTap: () => Navigator.of(sheetContext)
+                      .pop(_AndroidImportMode.folder),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _updateImportProgress(
+    int completed,
+    int total,
+    String fileName,
+  ) {
+    if (!mounted) return;
+    final current = _importState.value;
+    _importState.value = _ImportProgressState(
+      status: fileName.isEmpty ? '正在写入书库…' : '正在解析 $fileName',
+      progress: total == 0 ? null : completed / total,
+      completed: completed,
+      total: total,
+      cancelling: current?.cancelling ?? false,
+    );
+  }
+
+  Future<List<AndroidImportEntry>?> _reviewAndroidFolderManifest(
+    AndroidImportSession session,
+  ) async {
+    _importState.value = _ImportProgressState(
+      status: '正在生成导入清单（${Fmt.number(session.totalCount)} 本）…',
+      progress: null,
+      completed: 0,
+      total: 0,
+      cancellable: true,
+    );
+
+    final rawEntries = <AndroidImportEntry>[];
+    var offset = 0;
+    const pageSize = 1000;
+    while (offset < session.totalCount && !_scanCancelRequested) {
+      final page = await NativeImport.listSessionEntries(
+        session.sessionId,
+        offset: offset,
+        limit: pageSize,
+      );
+      if (page.isEmpty) break;
+      offset += page.length;
+      rawEntries.addAll(page);
+    }
+
+    if (!mounted) return null;
+    _importState.value = null;
+    if (_scanCancelRequested || rawEntries.isEmpty) return null;
+
+    return reviewAndroidFolderEntries(
+      context: context,
+      library: widget.library,
+      sourceLabel: session.rootName ?? '已选文件夹',
+      entries: rawEntries,
+    );
+  }
+
+  Future<void> _startAndroidImport({required bool folderMode}) async {
+    AndroidImportSession? session;
+    _scanCancelRequested = false;
+    try {
+      if (folderMode) {
+        _importState.value = const _ImportProgressState(
+          status: '正在嗅探文件夹中的书籍…',
+          progress: null,
+          completed: 0,
+          total: 0,
+          cancellable: true,
+        );
+      }
+      session = folderMode
+          ? await NativeImport.prepareBookFolderSession()
+          : await NativeImport.prepareBookFilesSession();
+      if (!mounted) return;
+      _importState.value = null;
+      if (_scanCancelRequested) {
+        _showSnack('已取消嗅探');
+        return;
+      }
+      if (session == null) return;
+      if (session.totalCount == 0) {
+        _showSnack(
+          folderMode ? '所选文件夹中未嗅探到受支持的书籍文件' : '所选位置没有受支持的书籍文件',
+        );
+        return;
+      }
+
+      final activeSession = session;
+      List<AndroidImportEntry>? confirmedEntries;
+      if (folderMode) {
+        confirmedEntries = await _reviewAndroidFolderManifest(activeSession);
+        if (!mounted || confirmedEntries == null || confirmedEntries.isEmpty) {
+          if (mounted && _scanCancelRequested) {
+            _showSnack('已取消导入');
+          }
+          return;
+        }
+      }
+
+      final importTotal =
+          confirmedEntries?.length ?? activeSession.totalCount;
+      final cancelToken = ImportCancelToken();
+      _importCancelToken = cancelToken;
+      _importState.value = _ImportProgressState(
+        status: '准备导入 ${Fmt.number(importTotal)} 个文件',
+        progress: 0,
+        completed: 0,
+        total: importTotal,
+      );
+
+      final summary = confirmedEntries != null
+          ? await widget.library.importAndroidEntries(
+              entries: confirmedEntries,
+              cancelToken: cancelToken,
+              stageBatch: (tokens) => NativeImport.stageSessionBatch(
+                activeSession.sessionId,
+                tokens,
+              ),
+              onProgress: _updateImportProgress,
+            )
+          : await widget.library.importAndroidSession(
+              totalCount: activeSession.totalCount,
+              cancelToken: cancelToken,
+              listEntries: (offset, limit) => NativeImport.listSessionEntries(
+                activeSession.sessionId,
+                offset: offset,
+                limit: limit,
+              ),
+              stageBatch: (tokens) => NativeImport.stageSessionBatch(
+                activeSession.sessionId,
+                tokens,
+              ),
+              onProgress: _updateImportProgress,
+            );
+      if (!mounted) return;
+      await _finishImport(summary);
+    } catch (error) {
+      if (!mounted) return;
+      _importState.value = null;
+      _importCancelToken = null;
+      _showSnack('导入失败：$error');
+    } finally {
+      _scanCancelRequested = false;
+      if (session != null) {
+        unawaited(NativeImport.closeImportSession(session.sessionId));
+      } else {
+        unawaited(NativeImport.clearImportCache());
+      }
+    }
+  }
+
+  void _cancelImport() {
+    final token = _importCancelToken;
+    if (token == null) {
+      final current = _importState.value;
+      if (current != null && current.cancellable && !_scanCancelRequested) {
+        _scanCancelRequested = true;
+        _importState.value = current.copyWith(
+          status: '正在取消嗅探…',
+          cancelling: true,
+        );
+        unawaited(NativeImport.cancelPrepareSession());
+      }
+      return;
+    }
+    if (token.isCancelled) return;
+    token.cancel();
+    final current = _importState.value;
+    if (current != null) {
+      _importState.value = current.copyWith(
+        status: '正在收尾并保存已导入书籍…',
+        cancelling: true,
+      );
+    }
+  }
+
+  Future<void> _importFiles(
+    List<String> paths, {
+    String? preferredImportDir,
+  }) async {
+    final cancelToken = ImportCancelToken();
+    _importCancelToken = cancelToken;
+    _importState.value = _ImportProgressState(
+      status: paths.length == 1
           ? '正在解析 ${p.basename(paths.first)}'
-          : '准备解析 ${paths.length} 个文件';
-    });
+          : '准备解析 ${Fmt.number(paths.length)} 个文件',
+      progress: 0,
+      completed: 0,
+      total: paths.length,
+    );
 
     try {
       final summary = await widget.library.importPaths(
         paths,
-        onProgress: (completed, total, fileName) {
-          if (!mounted) return;
-          setState(() {
-            _importProgress = total == 0 ? null : completed / total;
-            _importStatus =
-                fileName.isEmpty ? '正在写入书库…' : '正在解析 $fileName';
-          });
-        },
+        cancelToken: cancelToken,
+        onProgress: _updateImportProgress,
       );
       if (!mounted) return;
-      widget.settings.updateImportDir(p.dirname(paths.last));
-      setState(() => _importing = false);
-
-      if (summary.added.length == 1 &&
-          summary.failures.isEmpty &&
-          summary.skipped.isEmpty) {
-        await Future<void>.delayed(const Duration(milliseconds: 180));
-        if (!mounted) return;
-        await _openBook(summary.added.first);
-        return;
-      }
-
-      final parts = <String>[];
-      if (summary.added.isNotEmpty) parts.add('已导入 ${summary.added.length} 本');
-      if (summary.skipped.isNotEmpty) {
-        parts.add('${summary.skipped.length} 本已在书架');
-      }
-      if (summary.failures.isNotEmpty) {
-        parts.add('${summary.failures.length} 个文件失败');
-      }
-      if (parts.isNotEmpty) _showSnack(parts.join(' · '));
-
-      if (summary.failures.isNotEmpty) {
-        unawaited(_showFailures(summary.failures));
-      }
+      widget.settings.updateImportDir(
+        preferredImportDir ?? p.dirname(paths.last),
+      );
+      await _finishImport(summary);
     } catch (error) {
       if (!mounted) return;
-      setState(() => _importing = false);
+      _importState.value = null;
+      _importCancelToken = null;
       _showSnack('导入失败：$error');
     } finally {
       if (Platform.isAndroid) {
         unawaited(NativeImport.clearImportCache());
       }
+    }
+  }
+
+  Future<void> _finishImport(ImportSummary summary) async {
+    _importState.value = null;
+    _importCancelToken = null;
+
+    if (!summary.cancelled &&
+        summary.added.length == 1 &&
+        summary.failures.isEmpty &&
+        summary.skipped.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      if (!mounted) return;
+      await _openBook(summary.added.first);
+      return;
+    }
+
+    final parts = <String>[];
+    if (summary.cancelled) parts.add('已停止导入');
+    if (summary.added.isNotEmpty) parts.add('已导入 ${summary.added.length} 本');
+    if (summary.skipped.isNotEmpty) {
+      parts.add('${summary.skipped.length} 本已在书架');
+    }
+    if (summary.failures.isNotEmpty) {
+      parts.add('${summary.failures.length} 个文件失败');
+    }
+    if (parts.isNotEmpty) _showSnack(parts.join(' · '));
+
+    if (summary.failures.isNotEmpty) {
+      unawaited(_showFailures(summary.failures));
     }
   }
 
@@ -274,7 +750,8 @@ class _BookshelfPageState extends State<BookshelfPage> {
 
   void _toggleSelectAllBooks(List<Book> visibleBooks) {
     if (visibleBooks.isEmpty) return;
-    final allSelected = visibleBooks.every((b) => _selectedIds.contains(b.id));
+    final allSelected = visibleBooks.length <= _selectedIds.length &&
+        visibleBooks.every((b) => _selectedIds.contains(b.id));
     setState(() {
       if (allSelected) {
         for (final b in visibleBooks) {
@@ -425,6 +902,17 @@ class _BookshelfPageState extends State<BookshelfPage> {
       await _openBook(latest);
     } else if (action == _BookInfoResult.reset) {
       await _confirmResetProgress(latest);
+    } else if (action == _BookInfoResult.reformat) {
+      _showSnack('正在重整《${latest.title}》的章节与段落…');
+      final updated = await widget.library.reformatBook(latest);
+      if (!mounted) return;
+      if (updated != null) {
+        _showSnack(
+          '已重整《${updated.title}》：共 ${updated.chapterCount} 章 · ${Fmt.charCount(updated.charCount)}',
+        );
+      } else {
+        _showSnack('未能重整《${latest.title}》，原内容保持不变');
+      }
     }
   }
 
@@ -508,6 +996,20 @@ class _BookshelfPageState extends State<BookshelfPage> {
       barrierColor: Colors.black.withValues(alpha: 0.28),
       builder: (panelContext) => ReadingJourneySheet(
         statsRepo: _stats,
+        asDialog: MediaQuery.sizeOf(panelContext).width >= 600,
+      ),
+    );
+  }
+
+  Future<void> _openFontSettings() async {
+    await showAdaptivePanel<void>(
+      context: context,
+      placement: AdaptivePanelPlacement.bottomOrCenteredDialog,
+      maxDialogWidth: 520,
+      maxDialogHeight: 600,
+      barrierColor: Colors.black.withValues(alpha: 0.28),
+      builder: (panelContext) => FontSettingsSheet(
+        settingsRepo: widget.settings,
         asDialog: MediaQuery.sizeOf(panelContext).width >= 600,
       ),
     );
@@ -602,11 +1104,12 @@ class _BookshelfPageState extends State<BookshelfPage> {
       builder: (context, _) {
         final theme = Theme.of(context);
         final surface = theme.extension<AppSurface>()!;
-        final allSorted = _sortedBooks();
-        final filtered = _filterBooks(allSorted);
-        final spotlight = _spotlightBook(allSorted);
-        final totalChars =
-            allSorted.fold<int>(0, (sum, book) => sum + book.charCount);
+        _ensureShelfCache();
+        final allSorted = _cachedSorted;
+        final filtered = _getFilteredBooks();
+        final spotlight = _activeSpotlight();
+        final totalChars = _cachedTotalChars;
+        final counts = _cachedCounts;
         final viewMode = widget.settings.settings.shelfView;
         final adaptive = AppAdaptive.of(context);
         final windowWidth = adaptive.width;
@@ -616,6 +1119,10 @@ class _BookshelfPageState extends State<BookshelfPage> {
         );
         final contentWidth = math.max(240.0, windowWidth - horizontalInset * 2);
         final columns = adaptive.shelfGridColumns(contentWidth);
+        final gridCoverWidth =
+            ((contentWidth - adaptive.gridGap * (columns - 1)) / columns)
+                .clamp(96.0, 280.0);
+        final isSearching = _searchQuery.trim().isNotEmpty;
         final selecting = _selectionMode && allSorted.isNotEmpty;
         final listBottomPadding = selecting ? 96.0 : 36.0;
 
@@ -630,6 +1137,8 @@ class _BookshelfPageState extends State<BookshelfPage> {
                 _toggleSelectionMode(false);
               } else if (_searchOpen) {
                 _toggleSearch();
+              } else if (_statusFilter != _ShelfStatusFilter.all) {
+                setState(() => _statusFilter = _ShelfStatusFilter.all);
               }
             },
           },
@@ -637,12 +1146,14 @@ class _BookshelfPageState extends State<BookshelfPage> {
             body: Stack(
               children: [
                 Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [surface.canvasTop, surface.canvasBottom],
+                  child: RepaintBoundary(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [surface.canvasTop, surface.canvasBottom],
+                        ),
                       ),
                     ),
                   ),
@@ -651,234 +1162,336 @@ class _BookshelfPageState extends State<BookshelfPage> {
                   top: -170,
                   right: -110,
                   child: IgnorePointer(
-                    child: Container(
-                      width: 460,
-                      height: 460,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: RadialGradient(
-                          colors: [
-                            theme.colorScheme.primary.withValues(alpha: 0.08),
-                            theme.colorScheme.primary.withValues(alpha: 0),
-                          ],
+                    child: RepaintBoundary(
+                      child: Container(
+                        width: 460,
+                        height: 460,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: RadialGradient(
+                            colors: [
+                              theme.colorScheme.primary.withValues(alpha: 0.08),
+                              theme.colorScheme.primary.withValues(alpha: 0),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
                 SafeArea(
-                  child: CustomScrollView(
-                    slivers: [
-                      SliverToBoxAdapter(
-                        child: _buildHeader(
-                          theme: theme,
-                          surface: surface,
-                          allBooks: allSorted,
-                          visibleBooks: filtered,
-                          totalChars: totalChars,
-                          adaptive: adaptive,
-                          horizontalInset: horizontalInset,
-                        ),
+                  child: Scrollbar(
+                    controller: _scrollController,
+                    interactive: true,
+                    child: CustomScrollView(
+                      controller: _scrollController,
+                      scrollCacheExtent: ScrollCacheExtent.pixels(
+                        adaptive.isCompact ? 420 : 620,
                       ),
-                      if (spotlight != null && adaptive.showSplitShelfHero)
+                      slivers: [
                         SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.fromLTRB(
-                              horizontalInset,
-                              18,
-                              horizontalInset,
-                              4,
-                            ),
-                            child: IntrinsicHeight(
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Expanded(
-                                    flex: 7,
-                                    child: _ContinueReadingBanner(
-                                      book: spotlight,
-                                      theme: theme,
-                                      surface: surface,
-                                      compact: false,
-                                      horizontalPadding: 0,
-                                      topPadding: 0,
-                                      onOpen: () => _openBook(spotlight),
-                                      onInfo: () => _showBookInfo(spotlight),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 16),
-                                  Expanded(
-                                    flex: 4,
-                                    child: _ReadingJourneyHeroCard(
-                                      statsRepo: _stats,
-                                      theme: theme,
-                                      surface: surface,
-                                      onTap: _openJourneySheet,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        )
-                      else
-                        SliverToBoxAdapter(
-                          child: _ReadingJourneyStrip(
-                            statsRepo: _stats,
+                          child: _buildHeader(
                             theme: theme,
                             surface: surface,
-                            compact: adaptive.isCompact,
+                            allBooks: allSorted,
+                            visibleBooks: filtered,
+                            totalChars: totalChars,
+                            adaptive: adaptive,
                             horizontalInset: horizontalInset,
-                            onTap: _openJourneySheet,
                           ),
                         ),
-                      if (_searchOpen && allSorted.isNotEmpty)
-                        SliverToBoxAdapter(
-                          child: _buildSearchStrip(
-                            theme,
-                            surface,
-                            horizontalInset,
-                          ),
-                        ),
-                      if (allSorted.isEmpty)
-                        SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: _EmptyShelf(
-                            surface: surface,
-                            onImport: _openImportBrowser,
-                          ),
-                        )
-                      else ...[
-                        if (spotlight != null && !adaptive.showSplitShelfHero)
+                        if (!isSearching)
+                          if (spotlight != null && adaptive.showSplitShelfHero)
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: EdgeInsets.fromLTRB(
+                                  horizontalInset,
+                                  18,
+                                  horizontalInset,
+                                  4,
+                                ),
+                                child: IntrinsicHeight(
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Expanded(
+                                        flex: 7,
+                                        child: _ContinueReadingBanner(
+                                          book: spotlight,
+                                          theme: theme,
+                                          surface: surface,
+                                          compact: false,
+                                          horizontalPadding: 0,
+                                          topPadding: 0,
+                                          onOpen: () => _openBook(spotlight),
+                                          onInfo: () =>
+                                              _showBookInfo(spotlight),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 16),
+                                      Expanded(
+                                        flex: 4,
+                                        child: _ReadingJourneyHeroCard(
+                                          statsRepo: _stats,
+                                          theme: theme,
+                                          surface: surface,
+                                          onTap: _openJourneySheet,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            )
+                          else
+                            SliverToBoxAdapter(
+                              child: _ReadingJourneyStrip(
+                                statsRepo: _stats,
+                                theme: theme,
+                                surface: surface,
+                                compact: adaptive.isCompact ||
+                                    adaptive.isShortLandscapePhone,
+                                dense: adaptive.denseBookshelf,
+                                horizontalInset: horizontalInset,
+                                onTap: _openJourneySheet,
+                              ),
+                            ),
+                        if (_searchOpen && allSorted.isNotEmpty)
                           SliverToBoxAdapter(
-                            child: _ContinueReadingBanner(
-                              book: spotlight,
-                              theme: theme,
-                              surface: surface,
-                              compact: adaptive.isCompact,
-                              horizontalPadding: horizontalInset,
-                              topPadding: 14,
-                              onOpen: () => _openBook(spotlight),
-                              onInfo: () => _showBookInfo(spotlight),
+                            child: _buildSearchStrip(
+                              theme,
+                              surface,
+                              horizontalInset,
                             ),
                           ),
-                        if (filtered.isEmpty)
+                        if (allSorted.isEmpty)
                           SliverFillRemaining(
                             hasScrollBody: false,
-                            child: _EmptySearch(
-                              query: _searchQuery,
+                            child: _EmptyShelf(
                               surface: surface,
-                              onClear: _toggleSearch,
+                              onImport: _openImportBrowser,
                             ),
                           )
-                        else if (viewMode == ShelfViewMode.grid)
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(
-                              horizontalInset,
-                              20,
-                              horizontalInset,
-                              listBottomPadding,
-                            ),
-                            sliver: SliverGrid(
-                              gridDelegate:
-                                  SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: columns,
-                                mainAxisSpacing: adaptive.gridMainGap,
-                                crossAxisSpacing: adaptive.gridGap,
-                                childAspectRatio:
-                                    adaptive.shelfGridAspectRatio,
-                              ),
-                              delegate: SliverChildBuilderDelegate(
-                                (context, index) {
-                                  final book = filtered[index];
-                                  return BookCard(
-                                    key: ValueKey(book.id),
-                                    book: book,
-                                    selectionMode: selecting,
-                                    selected: _selectedIds.contains(book.id),
-                                    onToggleSelect: () =>
-                                        _toggleSelectBook(book.id),
-                                    onOpen: () => _openBook(book),
-                                    onInfo: () => _showBookInfo(book),
-                                    onResetProgress: () =>
-                                        _confirmResetProgress(book),
-                                    onDelete: () => _confirmDelete(book),
-                                  );
-                                },
-                                childCount: filtered.length,
+                        else ...[
+                          if (!isSearching &&
+                              spotlight != null &&
+                              !adaptive.showSplitShelfHero)
+                            SliverToBoxAdapter(
+                              child: _ContinueReadingBanner(
+                                book: spotlight,
+                                theme: theme,
+                                surface: surface,
+                                compact: adaptive.isCompact ||
+                                    adaptive.isShortLandscapePhone,
+                                dense: adaptive.denseBookshelf,
+                                horizontalPadding: horizontalInset,
+                                topPadding: adaptive.denseBookshelf ? 6 : 14,
+                                onOpen: () => _openBook(spotlight),
+                                onInfo: () => _showBookInfo(spotlight),
                               ),
                             ),
-                          )
-                        else if (adaptive.useTwoColumnShelfList)
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(
-                              horizontalInset,
-                              18,
-                              horizontalInset,
-                              listBottomPadding,
-                            ),
-                            sliver: SliverGrid(
-                              gridDelegate:
-                                  const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 2,
-                                mainAxisSpacing: 14,
-                                crossAxisSpacing: 16,
-                                mainAxisExtent: 122,
-                              ),
-                              delegate: SliverChildBuilderDelegate(
-                                (context, index) {
-                                  final book = filtered[index];
-                                  return BookListTile(
-                                    key: ValueKey('list_${book.id}'),
-                                    book: book,
-                                    selectionMode: selecting,
-                                    selected: _selectedIds.contains(book.id),
-                                    onToggleSelect: () =>
-                                        _toggleSelectBook(book.id),
-                                    onOpen: () => _openBook(book),
-                                    onInfo: () => _showBookInfo(book),
-                                    onResetProgress: () =>
-                                        _confirmResetProgress(book),
-                                    onDelete: () => _confirmDelete(book),
-                                  );
-                                },
-                                childCount: filtered.length,
+                          if (allSorted.length > 2)
+                            SliverToBoxAdapter(
+                              child: _buildStatusFilterStrip(
+                                theme: theme,
+                                surface: surface,
+                                counts: counts,
+                                horizontalInset: horizontalInset,
+                                dense: adaptive.denseBookshelf,
                               ),
                             ),
-                          )
-                        else
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(
-                              horizontalInset,
-                              18,
-                              horizontalInset,
-                              listBottomPadding,
+                          if (filtered.isEmpty)
+                            SliverFillRemaining(
+                              hasScrollBody: false,
+                              child: _EmptySearch(
+                                query: _searchQuery,
+                                filterLabel:
+                                    _statusFilter == _ShelfStatusFilter.all
+                                        ? null
+                                        : _statusFilter.label,
+                                surface: surface,
+                                onClear: _clearSearchAndFilters,
+                              ),
+                            )
+                          else if (viewMode == ShelfViewMode.grid)
+                            SliverPadding(
+                              padding: EdgeInsets.fromLTRB(
+                                horizontalInset,
+                                adaptive.denseBookshelf ? 8 : 16,
+                                horizontalInset,
+                                listBottomPadding,
+                              ),
+                              sliver: SliverGrid(
+                                gridDelegate:
+                                    SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: columns,
+                                  mainAxisSpacing: adaptive.gridMainGap,
+                                  crossAxisSpacing: adaptive.gridGap,
+                                  childAspectRatio:
+                                      adaptive.shelfGridAspectRatio,
+                                ),
+                                delegate: SliverChildBuilderDelegate(
+                                  (context, index) {
+                                    final book = filtered[index];
+                                    return BookCard(
+                                      key: ValueKey(book.id),
+                                      book: book,
+                                      selectionMode: selecting,
+                                      selected: _selectedIds.contains(book.id),
+                                      preferredCoverWidth: gridCoverWidth,
+                                      dense: adaptive.denseBookshelf,
+                                      onToggleSelect: () =>
+                                          _toggleSelectBook(book.id),
+                                      onOpen: () => _openBook(book),
+                                      onInfo: () => _showBookInfo(book),
+                                      onResetProgress: () =>
+                                          _confirmResetProgress(book),
+                                      onDelete: () => _confirmDelete(book),
+                                    );
+                                  },
+                                  childCount: filtered.length,
+                                  addAutomaticKeepAlives: false,
+                                ),
+                              ),
+                            )
+                          else if (adaptive.useTwoColumnShelfList)
+                            SliverPadding(
+                              padding: EdgeInsets.fromLTRB(
+                                horizontalInset,
+                                adaptive.denseBookshelf ? 8 : 16,
+                                horizontalInset,
+                                listBottomPadding,
+                              ),
+                              sliver: SliverGrid(
+                                gridDelegate:
+                                    SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 2,
+                                  mainAxisSpacing:
+                                      adaptive.denseBookshelf ? 8 : 14,
+                                  crossAxisSpacing:
+                                      adaptive.denseBookshelf ? 10 : 16,
+                                  mainAxisExtent:
+                                      adaptive.shelfTwoColumnListExtent,
+                                ),
+                                delegate: SliverChildBuilderDelegate(
+                                  (context, index) {
+                                    final book = filtered[index];
+                                    return BookListTile(
+                                      key: ValueKey('list_${book.id}'),
+                                      book: book,
+                                      selectionMode: selecting,
+                                      selected: _selectedIds.contains(book.id),
+                                      dense: adaptive.denseBookshelf,
+                                      onToggleSelect: () =>
+                                          _toggleSelectBook(book.id),
+                                      onOpen: () => _openBook(book),
+                                      onInfo: () => _showBookInfo(book),
+                                      onResetProgress: () =>
+                                          _confirmResetProgress(book),
+                                      onDelete: () => _confirmDelete(book),
+                                    );
+                                  },
+                                  childCount: filtered.length,
+                                  addAutomaticKeepAlives: false,
+                                ),
+                              ),
+                            )
+                          else
+                            SliverPadding(
+                              padding: EdgeInsets.fromLTRB(
+                                horizontalInset,
+                                adaptive.denseBookshelf ? 8 : 16,
+                                horizontalInset,
+                                listBottomPadding,
+                              ),
+                              sliver: SliverFixedExtentList(
+                                itemExtent: adaptive.shelfListItemExtent,
+                                delegate: SliverChildBuilderDelegate(
+                                  (context, index) {
+                                    final book = filtered[index];
+                                    return Padding(
+                                      padding: EdgeInsets.only(
+                                        bottom:
+                                            adaptive.denseBookshelf ? 6 : 12,
+                                      ),
+                                      child: BookListTile(
+                                        key: ValueKey('list_${book.id}'),
+                                        book: book,
+                                        selectionMode: selecting,
+                                        selected:
+                                            _selectedIds.contains(book.id),
+                                        dense: adaptive.denseBookshelf,
+                                        onToggleSelect: () =>
+                                            _toggleSelectBook(book.id),
+                                        onOpen: () => _openBook(book),
+                                        onInfo: () => _showBookInfo(book),
+                                        onResetProgress: () =>
+                                            _confirmResetProgress(book),
+                                        onDelete: () => _confirmDelete(book),
+                                      ),
+                                    );
+                                  },
+                                  childCount: filtered.length,
+                                  addAutomaticKeepAlives: false,
+                                ),
+                              ),
                             ),
-                            sliver: SliverList.separated(
-                              itemCount: filtered.length,
-                              separatorBuilder: (context, _) =>
-                                  const SizedBox(height: 12),
-                              itemBuilder: (context, index) {
-                                final book = filtered[index];
-                                return BookListTile(
-                                  key: ValueKey('list_${book.id}'),
-                                  book: book,
-                                  selectionMode: selecting,
-                                  selected: _selectedIds.contains(book.id),
-                                  onToggleSelect: () =>
-                                      _toggleSelectBook(book.id),
-                                  onOpen: () => _openBook(book),
-                                  onInfo: () => _showBookInfo(book),
-                                  onResetProgress: () =>
-                                      _confirmResetProgress(book),
-                                  onDelete: () => _confirmDelete(book),
-                                );
-                              },
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                ValueListenableBuilder<bool>(
+                  valueListenable: _showBackToTop,
+                  builder: (context, visible, _) {
+                    if (!visible || allSorted.length <= 24) {
+                      return const SizedBox.shrink();
+                    }
+                    return Positioned(
+                      right: horizontalInset,
+                      bottom: (selecting ? 90.0 : 20.0) +
+                          MediaQuery.paddingOf(context).bottom,
+                      child: Material(
+                        color: surface.card,
+                        elevation: 6,
+                        shadowColor: Colors.black.withValues(alpha: 0.16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(22),
+                          side: BorderSide(color: surface.hairline),
+                        ),
+                        child: InkWell(
+                          onTap: _scrollToTop,
+                          borderRadius: BorderRadius.circular(22),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 13,
+                              vertical: 9,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.vertical_align_top_rounded,
+                                  size: 16,
+                                  color: theme.colorScheme.primary,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '顶部',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: theme.colorScheme.onSurface,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                      ],
-                    ],
-                  ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
                 if (selecting)
                   Positioned(
@@ -889,12 +1502,10 @@ class _BookshelfPageState extends State<BookshelfPage> {
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 680),
                         child: _BatchSelectionBar(
-                          selectedCount: _selectedIds
-                              .where((id) => allSorted.any((b) => b.id == id))
-                              .length,
+                          selectedCount: _selectedIds.length,
                           allVisibleSelected: filtered.isNotEmpty &&
-                              filtered
-                                  .every((b) => _selectedIds.contains(b.id)),
+                              filtered.length <= _selectedIds.length &&
+                              filtered.every((b) => _selectedIds.contains(b.id)),
                           theme: theme,
                           surface: surface,
                           onToggleSelectAll: () =>
@@ -906,15 +1517,20 @@ class _BookshelfPageState extends State<BookshelfPage> {
                       ),
                     ),
                   ),
-                if (_importing)
-                  Positioned.fill(
-                    child: _ImportOverlay(
-                      status: _importStatus,
-                      progress: _importProgress,
-                      surface: surface,
-                      theme: theme,
-                    ),
-                  ),
+                ValueListenableBuilder<_ImportProgressState?>(
+                  valueListenable: _importState,
+                  builder: (context, state, _) {
+                    if (state == null) return const SizedBox.shrink();
+                    return Positioned.fill(
+                      child: _ImportOverlay(
+                        state: state,
+                        surface: surface,
+                        theme: theme,
+                        onCancel: _cancelImport,
+                      ),
+                    );
+                  },
+                ),
               ],
             ),
           ),
@@ -937,15 +1553,17 @@ class _BookshelfPageState extends State<BookshelfPage> {
     final themePref = widget.settings.settings.themePreference;
     final narrow = adaptive.isCompact;
     final tight = adaptive.width < 380;
+    final dense = adaptive.denseBookshelf;
     final storageNote = widget.library.storageBytes > 0
         ? ' · 占用 ${Fmt.fileSize(widget.library.storageBytes)}'
         : '';
 
     final subtitle = allBooks.isEmpty
         ? '你的私人离线书库'
-        : (_searchQuery.trim().isNotEmpty
-            ? '找到 ${visibleBooks.length} / ${allBooks.length} 本'
-            : '${allBooks.length} 本藏书 · 共 ${Fmt.charCount(totalChars)}$storageNote');
+        : (_searchQuery.trim().isNotEmpty ||
+                _statusFilter != _ShelfStatusFilter.all
+            ? '显示 ${Fmt.number(visibleBooks.length)} / ${Fmt.number(allBooks.length)} 本'
+            : '${Fmt.number(allBooks.length)} 本藏书 · 共 ${Fmt.charCount(totalChars)}$storageNote');
 
     final themeIcon = switch (themePref) {
       AppThemePreference.system => Icons.brightness_auto_rounded,
@@ -954,12 +1572,17 @@ class _BookshelfPageState extends State<BookshelfPage> {
     };
     final controlGap = adaptive.isMedium || tight ? 6.0 : 8.0;
 
+    final hasCustomFontScale =
+        (widget.settings.settings.uiFontScale - 1.0).abs() > 0.01 ||
+            (widget.settings.settings.reader.fontSize - 19.0).abs() > 0.1;
+
     final utilityControls = <Widget>[
       if (allBooks.isNotEmpty) ...[
         _HeaderIconButton(
           tooltip: _searchOpen ? '收起搜索' : '搜索书架',
           icon: _searchOpen ? Icons.search_off_rounded : Icons.search_rounded,
           active: _searchOpen,
+          dense: dense,
           surface: surface,
           theme: theme,
           onTap: _toggleSearch,
@@ -969,6 +1592,7 @@ class _BookshelfPageState extends State<BookshelfPage> {
           tooltip: _selectionMode ? '退出批量管理' : '批量管理',
           icon: Icons.checklist_rounded,
           active: _selectionMode,
+          dense: dense,
           surface: surface,
           theme: theme,
           onTap: _toggleSelectionMode,
@@ -980,6 +1604,7 @@ class _BookshelfPageState extends State<BookshelfPage> {
           icon: viewMode == ShelfViewMode.grid
               ? Icons.view_agenda_outlined
               : Icons.grid_view_rounded,
+          dense: dense,
           surface: surface,
           theme: theme,
           onTap: _toggleViewMode,
@@ -987,8 +1612,19 @@ class _BookshelfPageState extends State<BookshelfPage> {
         SizedBox(width: controlGap),
       ],
       _HeaderIconButton(
+        tooltip: '字体大小设置',
+        icon: Icons.format_size_rounded,
+        active: hasCustomFontScale,
+        dense: dense,
+        surface: surface,
+        theme: theme,
+        onTap: _openFontSettings,
+      ),
+      SizedBox(width: controlGap),
+      _HeaderIconButton(
         tooltip: '外观：${themePref.label}（点击切换）',
         icon: themeIcon,
+        dense: dense,
         surface: surface,
         theme: theme,
         onTap: _cycleTheme,
@@ -1030,16 +1666,16 @@ class _BookshelfPageState extends State<BookshelfPage> {
             ),
         ],
         child: Container(
-          width: 38,
-          height: 38,
+          width: dense ? 34 : 38,
+          height: dense ? 34 : 38,
           decoration: BoxDecoration(
             color: surface.card,
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(dense ? 10 : 11),
             border: Border.all(color: surface.hairline),
           ),
           child: Icon(
             Icons.swap_vert_rounded,
-            size: 19,
+            size: dense ? 17 : 19,
             color: theme.colorScheme.onSurface.withValues(alpha: 0.74),
           ),
         ),
@@ -1049,7 +1685,7 @@ class _BookshelfPageState extends State<BookshelfPage> {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         horizontalInset,
-        narrow ? 16 : 22,
+        dense ? 6 : (narrow ? 16 : 22),
         horizontalInset,
         0,
       ),
@@ -1065,7 +1701,7 @@ class _BookshelfPageState extends State<BookshelfPage> {
                 child: Tooltip(
                   message: '关于拾卷',
                   child: ShijuanLogo(
-                    size: narrow ? 38 : 42,
+                    size: dense ? 35 : (narrow ? 38 : 42),
                     variant: ShijuanLogoVariant.emblem,
                   ),
                 ),
@@ -1082,7 +1718,7 @@ class _BookshelfPageState extends State<BookshelfPage> {
                         Text(
                           '书架',
                           style: AppTheme.serif(
-                            narrow ? 25 : (adaptive.isMedium ? 27 : 30),
+                            narrow ? (dense ? 23 : 25) : (adaptive.isMedium ? 27 : 30),
                             color: theme.colorScheme.onSurface,
                             letterSpacing: 1.4,
                             height: 1.1,
@@ -1113,13 +1749,13 @@ class _BookshelfPageState extends State<BookshelfPage> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 5),
+                    SizedBox(height: dense ? 3 : 5),
                     Text(
                       subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: dense ? 11.5 : 12,
                         color: surface.muted,
                         letterSpacing: 0.3,
                       ),
@@ -1134,30 +1770,39 @@ class _BookshelfPageState extends State<BookshelfPage> {
               FilledButton.icon(
                 onPressed: _openImportBrowser,
                 style: FilledButton.styleFrom(
+                  tapTargetSize:
+                      dense ? MaterialTapTargetSize.shrinkWrap : null,
                   padding: EdgeInsets.symmetric(
                     horizontal: tight ? 12 : (narrow ? 14 : 18),
-                    vertical: 12,
+                    vertical: dense ? 9 : 12,
                   ),
                 ),
-                icon: const Icon(Icons.add_rounded, size: 19),
+                icon: Icon(Icons.add_rounded, size: dense ? 17 : 19),
                 label: const Text('导入书籍'),
               ),
             ],
           ),
           if (narrow) ...[
-            const SizedBox(height: 14),
+            SizedBox(height: dense ? 6 : 14),
             Row(
               children: [
                 ...utilityControls,
-                const Spacer(),
-                Text(
-                  currentSort.label,
-                  style: TextStyle(fontSize: 11.5, color: surface.muted),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      currentSort.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: surface.muted),
+                    ),
+                  ),
                 ),
               ],
             ),
           ],
-          const SizedBox(height: 18),
+          SizedBox(height: dense ? 7 : 18),
           Divider(height: 1, color: surface.hairline),
         ],
       ),
@@ -1178,7 +1823,7 @@ class _BookshelfPageState extends State<BookshelfPage> {
             controller: _searchController,
             focusNode: _searchFocus,
             style: TextStyle(fontSize: 13.5, color: theme.colorScheme.onSurface),
-            onChanged: (value) => setState(() => _searchQuery = value),
+            onChanged: _onSearchChanged,
             decoration: InputDecoration(
               isDense: true,
               hintText: '搜索书名、作者或最近读到的章节…',
@@ -1196,11 +1841,111 @@ class _BookshelfPageState extends State<BookshelfPage> {
                         color: surface.muted,
                       ),
                       onPressed: () {
+                        _searchDebounce?.cancel();
                         _searchController.clear();
                         setState(() => _searchQuery = '');
                       },
                     )
                   : null,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStatusFilterStrip({
+    required ThemeData theme,
+    required AppSurface surface,
+    required _ShelfCounts counts,
+    required double horizontalInset,
+    bool dense = false,
+  }) {
+    final items = <({_ShelfStatusFilter filter, int count})>[
+      (filter: _ShelfStatusFilter.all, count: counts.all),
+      (filter: _ShelfStatusFilter.reading, count: counts.reading),
+      (filter: _ShelfStatusFilter.unread, count: counts.unread),
+      (filter: _ShelfStatusFilter.finished, count: counts.finished),
+    ];
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        horizontalInset,
+        dense ? 6 : 14,
+        horizontalInset,
+        0,
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0) SizedBox(width: dense ? 6 : 8),
+              _StatusFilterChip(
+                label: '${items[i].filter.label} · ${Fmt.number(items[i].count)}',
+                selected: _statusFilter == items[i].filter,
+                dense: dense,
+                theme: theme,
+                surface: surface,
+                onTap: () {
+                  if (_statusFilter == items[i].filter) return;
+                  setState(() => _statusFilter = items[i].filter);
+                },
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusFilterChip extends StatelessWidget {
+  const _StatusFilterChip({
+    required this.label,
+    required this.selected,
+    required this.theme,
+    required this.surface,
+    required this.onTap,
+    this.dense = false,
+  });
+
+  final String label;
+  final bool selected;
+  final ThemeData theme;
+  final AppSurface surface;
+  final VoidCallback onTap;
+  final bool dense;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected
+          ? theme.colorScheme.primary.withValues(alpha: 0.12)
+          : surface.card,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: dense ? 10 : 12,
+            vertical: dense ? 4 : 6,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: selected
+                  ? theme.colorScheme.primary.withValues(alpha: 0.45)
+                  : surface.hairline,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? theme.colorScheme.primary : surface.muted,
             ),
           ),
         ),
@@ -1217,6 +1962,7 @@ class _HeaderIconButton extends StatelessWidget {
     required this.theme,
     required this.onTap,
     this.active = false,
+    this.dense = false,
   });
 
   final String tooltip;
@@ -1225,22 +1971,25 @@ class _HeaderIconButton extends StatelessWidget {
   final ThemeData theme;
   final VoidCallback onTap;
   final bool active;
+  final bool dense;
 
   @override
   Widget build(BuildContext context) {
+    final boxSize = dense ? 34.0 : 38.0;
+    final radius = dense ? 10.0 : 11.0;
     return Tooltip(
       message: tooltip,
       child: Material(
         color: active ? theme.colorScheme.primaryContainer : surface.card,
-        borderRadius: BorderRadius.circular(11),
+        borderRadius: BorderRadius.circular(radius),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(11),
+          borderRadius: BorderRadius.circular(radius),
           child: Container(
-            width: 38,
-            height: 38,
+            width: boxSize,
+            height: boxSize,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(11),
+              borderRadius: BorderRadius.circular(radius),
               border: Border.all(
                 color: active
                     ? theme.colorScheme.primary.withValues(alpha: 0.4)
@@ -1249,7 +1998,7 @@ class _HeaderIconButton extends StatelessWidget {
             ),
             child: Icon(
               icon,
-              size: 18,
+              size: dense ? 17 : 18,
               color: active
                   ? theme.colorScheme.primary
                   : theme.colorScheme.onSurface.withValues(alpha: 0.74),
@@ -1268,6 +2017,7 @@ class _ContinueReadingBanner extends StatelessWidget {
     required this.theme,
     required this.surface,
     required this.compact,
+    this.dense = false,
     this.horizontalPadding = 20,
     this.topPadding = 14,
     required this.onOpen,
@@ -1278,6 +2028,7 @@ class _ContinueReadingBanner extends StatelessWidget {
   final ThemeData theme;
   final AppSurface surface;
   final bool compact;
+  final bool dense;
   final double horizontalPadding;
   final double topPadding;
   final VoidCallback onOpen;
@@ -1289,6 +2040,7 @@ class _ContinueReadingBanner extends StatelessWidget {
     final remainingChars =
         ((1.0 - progress) * book.charCount).round().clamp(0, book.charCount);
     final isFinished = progress >= 0.999;
+    final slimBanner = compact && dense;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -1299,14 +2051,14 @@ class _ContinueReadingBanner extends StatelessWidget {
       ),
       child: Material(
         color: surface.card,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(slimBanner ? 16 : 20),
         child: InkWell(
           onTap: onOpen,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(slimBanner ? 16 : 20),
           child: Container(
-            padding: EdgeInsets.all(compact ? 16 : 20),
+            padding: EdgeInsets.all(slimBanner ? 11 : (compact ? 16 : 20)),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(20),
+              borderRadius: BorderRadius.circular(slimBanner ? 16 : 20),
               border: Border.all(color: surface.hairline),
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
@@ -1327,16 +2079,16 @@ class _ContinueReadingBanner extends StatelessWidget {
             child: Row(
               children: [
                 SizedBox(
-                  width: compact ? 64 : 76,
-                  height: compact ? 88 : 104,
+                  width: slimBanner ? 50 : (compact ? 64 : 76),
+                  height: slimBanner ? 68 : (compact ? 88 : 104),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(11),
+                      borderRadius: BorderRadius.circular(slimBanner ? 9 : 11),
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(alpha: 0.20),
-                          blurRadius: 12,
-                          offset: const Offset(0, 5),
+                          blurRadius: slimBanner ? 8 : 12,
+                          offset: Offset(0, slimBanner ? 3 : 5),
                         ),
                       ],
                     ),
@@ -1345,11 +2097,11 @@ class _ContinueReadingBanner extends StatelessWidget {
                       compact: true,
                       showWatermark: false,
                       showTitle: !compact,
-                      borderRadius: 11,
+                      borderRadius: slimBanner ? 9 : 11,
                     ),
                   ),
                 ),
-                SizedBox(width: compact ? 14 : 20),
+                SizedBox(width: slimBanner ? 12 : (compact ? 14 : 20)),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1390,18 +2142,24 @@ class _ContinueReadingBanner extends StatelessWidget {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 8),
+                      SizedBox(height: slimBanner ? 4 : 8),
                       Text(
                         book.title,
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: AppTheme.serif(
-                          compact ? 18 : 21,
+                          book.title.trim().runes.length > 24
+                              ? (slimBanner ? 13.5 : (compact ? 15.5 : 18.5))
+                              : (book.title.trim().runes.length > 14
+                                  ? (slimBanner ? 14.5 : (compact ? 16.5 : 19.5))
+                                  : (slimBanner ? 16 : (compact ? 18 : 21))),
                           color: theme.colorScheme.onSurface,
-                          height: 1.25,
+                          height: 1.2,
+                          letterSpacing:
+                              book.title.trim().runes.length > 18 ? 0.2 : 0.5,
                         ),
                       ),
-                      const SizedBox(height: 4),
+                      SizedBox(height: slimBanner ? 2 : 4),
                       Text(
                         book.lastChapterTitle.isEmpty
                             ? '第 ${book.progress.chapterIndex + 1} / ${book.chapterCount} 章'
@@ -1409,12 +2167,12 @@ class _ContinueReadingBanner extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: slimBanner ? 11.5 : 12,
                           color: theme.colorScheme.onSurface
                               .withValues(alpha: 0.72),
                         ),
                       ),
-                      const SizedBox(height: 10),
+                      SizedBox(height: slimBanner ? 6 : 10),
                       Row(
                         children: [
                           Expanded(
@@ -1581,15 +2339,21 @@ class _EmptySearch extends StatelessWidget {
     required this.query,
     required this.surface,
     required this.onClear,
+    this.filterLabel,
   });
 
   final String query;
+  final String? filterLabel;
   final AppSurface surface;
   final VoidCallback onClear;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final trimmed = query.trim();
+    final message = trimmed.isNotEmpty
+        ? '没有找到「$trimmed」相关的书籍'
+        : '当前「${filterLabel ?? '筛选'}」分类暂无书籍';
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(28),
@@ -1599,13 +2363,13 @@ class _EmptySearch extends StatelessWidget {
             Icon(Icons.search_off_rounded, size: 42, color: surface.muted),
             const SizedBox(height: 14),
             Text(
-              '没有找到「${query.trim()}」相关的书籍',
+              message,
               style: TextStyle(fontSize: 15, color: theme.colorScheme.onSurface),
             ),
             const SizedBox(height: 14),
             TextButton(
               onPressed: onClear,
-              child: const Text('清空搜索'),
+              child: Text(trimmed.isNotEmpty ? '清空搜索' : '查看全部书籍'),
             ),
           ],
         ),
@@ -1614,21 +2378,98 @@ class _EmptySearch extends StatelessWidget {
   }
 }
 
-class _ImportOverlay extends StatelessWidget {
-  const _ImportOverlay({
-    required this.status,
-    required this.progress,
-    required this.surface,
+enum _AndroidImportMode { files, folder }
+
+class _AndroidImportOptionTile extends StatelessWidget {
+  const _AndroidImportOptionTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
     required this.theme,
+    required this.surface,
+    required this.onTap,
   });
 
-  final String status;
-  final double? progress;
-  final AppSurface surface;
+  final IconData icon;
+  final String title;
+  final String subtitle;
   final ThemeData theme;
+  final AppSurface surface;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    return Material(
+      color: surface.tint.withValues(alpha: 0.45),
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: surface.hairline),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(icon, size: 20, color: theme.colorScheme.primary),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: theme.colorScheme.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: TextStyle(fontSize: 11.5, color: surface.muted),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, size: 19, color: surface.muted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ImportOverlay extends StatelessWidget {
+  const _ImportOverlay({
+    required this.state,
+    required this.surface,
+    required this.theme,
+    required this.onCancel,
+  });
+
+  final _ImportProgressState state;
+  final AppSurface surface;
+  final ThemeData theme;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = state.progress == null
+        ? ''
+        : ' (${(state.progress!.clamp(0.0, 1.0) * 100).round()}%)';
     return Stack(
       children: [
         Positioned.fill(
@@ -1644,9 +2485,9 @@ class _ImportOverlay extends StatelessWidget {
             shadowColor: Colors.black.withValues(alpha: 0.2),
             borderRadius: BorderRadius.circular(20),
             child: SizedBox(
-              width: math.min(350, MediaQuery.sizeOf(context).width - 48),
+              width: math.min(368, MediaQuery.sizeOf(context).width - 48),
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 22, 24, 22),
+                padding: const EdgeInsets.fromLTRB(24, 22, 24, 18),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1658,19 +2499,37 @@ class _ImportOverlay extends StatelessWidget {
                           variant: ShijuanLogoVariant.emblem,
                         ),
                         const SizedBox(width: 12),
-                        Text(
-                          '正在导入书库',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: theme.colorScheme.onSurface,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                state.total == 0 && state.progress == null
+                                    ? '正在嗅探目录'
+                                    : '正在导入书库',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: theme.colorScheme.onSurface,
+                                ),
+                              ),
+                              if (state.total > 1)
+                                Text(
+                                  '已完成 ${Fmt.number(state.completed)} / ${Fmt.number(state.total)}$pct',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: theme.colorScheme.primary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 16),
                     Text(
-                      status,
+                      state.status,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 12, color: surface.muted),
@@ -1679,21 +2538,38 @@ class _ImportOverlay extends StatelessWidget {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(3),
                       child: LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 3.5,
+                        value: state.progress,
+                        minHeight: 4,
                         backgroundColor:
                             theme.colorScheme.primary.withValues(alpha: 0.12),
                         color: theme.colorScheme.primary,
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Text(
-                      '自动解析文档结构、识别章节并压缩存入本地书库',
-                      style: TextStyle(
-                        fontSize: 11,
-                        height: 1.5,
-                        color: surface.muted.withValues(alpha: 0.9),
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '多线程解析、自动分章并压缩存入本地书库',
+                            style: TextStyle(
+                              fontSize: 11,
+                              height: 1.4,
+                              color: surface.muted.withValues(alpha: 0.9),
+                            ),
+                          ),
+                        ),
+                        if (state.total > 4 || state.cancellable) ...[
+                          const SizedBox(width: 8),
+                          TextButton(
+                            onPressed: state.cancelling ? null : onCancel,
+                            child: Text(
+                              state.total == 0
+                                  ? (state.cancelling ? '取消中…' : '取消')
+                                  : (state.cancelling ? '停止中…' : '停止导入'),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ],
                 ),
@@ -1706,7 +2582,7 @@ class _ImportOverlay extends StatelessWidget {
   }
 }
 
-enum _BookInfoResult { read, reset }
+enum _BookInfoResult { read, reset, reformat }
 
 class _BookInfoDialog extends StatelessWidget {
   const _BookInfoDialog({required this.book});
@@ -1768,7 +2644,7 @@ class _BookInfoDialog extends StatelessWidget {
                         Text(
                           book.title,
                           style: AppTheme.serif(
-                            20,
+                            book.title.trim().runes.length > 22 ? 17 : 20,
                             color: theme.colorScheme.onSurface,
                             height: 1.3,
                           ),
@@ -1868,7 +2744,60 @@ class _BookInfoDialog extends StatelessWidget {
                   label: '最近阅读',
                   value: Fmt.dateTime(book.progress.updatedAt!),
                 ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
+              InkWell(
+                onTap: () => Navigator.of(context).pop(_BookInfoResult.reformat),
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: surface.tint.withValues(alpha: 0.38),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: surface.hairline),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.auto_fix_high_rounded,
+                        size: 16,
+                        color: theme.colorScheme.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '重整章节与排版',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: theme.colorScheme.onSurface,
+                              ),
+                            ),
+                            Text(
+                              '合并错乱断行 · 净化水印 · 智能修复漏分章节',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: surface.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: surface.muted,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
               Row(
                 children: [
                   if (book.progress.isStarted)
@@ -2222,6 +3151,7 @@ class _ReadingJourneyStrip extends StatelessWidget {
     required this.theme,
     required this.surface,
     required this.compact,
+    this.dense = false,
     required this.horizontalInset,
     required this.onTap,
   });
@@ -2230,6 +3160,7 @@ class _ReadingJourneyStrip extends StatelessWidget {
   final ThemeData theme;
   final AppSurface surface;
   final bool compact;
+  final bool dense;
   final double horizontalInset;
   final VoidCallback onTap;
 
@@ -2246,15 +3177,23 @@ class _ReadingJourneyStrip extends StatelessWidget {
     );
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(horizontalInset, 14, horizontalInset, 0),
+      padding: EdgeInsets.fromLTRB(
+        horizontalInset,
+        dense ? 6 : 14,
+        horizontalInset,
+        0,
+      ),
       child: Material(
         color: surface.card,
-        borderRadius: BorderRadius.circular(15),
+        borderRadius: BorderRadius.circular(dense ? 12 : 15),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(15),
+          borderRadius: BorderRadius.circular(dense ? 12 : 15),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            padding: EdgeInsets.symmetric(
+              horizontal: dense ? 12 : 14,
+              vertical: dense ? 6 : 10,
+            ),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(15),
               border: Border.all(color: surface.hairline),
@@ -2537,4 +3476,49 @@ class _ReadingJourneyHeroCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Presents [ImportManifestPage] for a scanned Android SAF folder session and
+/// returns the subset of entries confirmed by the user, or `null` if cancelled.
+Future<List<AndroidImportEntry>?> reviewAndroidFolderEntries({
+  required BuildContext context,
+  required LibraryRepository library,
+  required String sourceLabel,
+  required List<AndroidImportEntry> entries,
+}) async {
+  final manifestEntries = ImportManifestEntry.buildList(
+    items: [
+      for (final item in entries)
+        (
+          name: item.name,
+          size: item.size,
+          relativeDir: item.relativeDir,
+          path: null,
+          token: item.token,
+        ),
+    ],
+    knownBookKeys: library.buildDedupKeySet(),
+    keyFor: LibraryRepository.dedupKeyFor,
+  );
+
+  final confirmed = await Navigator.of(context).push<List<ImportManifestEntry>>(
+    MaterialPageRoute<List<ImportManifestEntry>>(
+      builder: (_) => ImportManifestPage(
+        sourceLabel: sourceLabel,
+        entries: manifestEntries,
+      ),
+    ),
+  );
+  if (confirmed == null || confirmed.isEmpty) return null;
+
+  return [
+    for (final entry in confirmed)
+      if (entry.token != null)
+        AndroidImportEntry(
+          token: entry.token!,
+          name: entry.name,
+          size: entry.size,
+          relativeDir: entry.relativeDir,
+        ),
+  ];
 }
