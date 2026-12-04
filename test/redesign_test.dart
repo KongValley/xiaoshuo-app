@@ -188,11 +188,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(settings.settings.themePreference, AppThemePreference.light);
 
-    // Open About dialog by tapping the brand logo.
+    // Open About page by tapping the brand logo.
     await tester.tap(find.byTooltip('关于拾卷'));
     await tester.pumpAndSettle();
     expect(find.text('拾卷 · ShiJuan Reader'), findsOneWidget);
-    await tester.tap(find.text('知道了'));
+    expect(find.text('@KongValley'), findsOneWidget);
+    await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
 
     await tester.pumpWidget(const SizedBox.shrink());

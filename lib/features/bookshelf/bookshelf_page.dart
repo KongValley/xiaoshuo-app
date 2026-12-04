@@ -22,6 +22,7 @@ import '../../data/stats_repository.dart';
 import '../import/file_browser_page.dart';
 import '../import/import_manifest_page.dart';
 import '../reader/reader_page.dart';
+import 'about_page.dart';
 import 'book_card.dart';
 import 'font_settings_sheet.dart';
 import 'journey_sheet.dart';
@@ -1015,18 +1016,32 @@ class _BookshelfPageState extends State<BookshelfPage> {
     );
   }
 
-  Future<void> _showAboutDialog() async {
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AnimatedBuilder(
-        animation: widget.library,
-        builder: (context, _) => _AboutShijuanDialog(
-          bookCount: widget.library.books.length,
-          storageBytes: widget.library.storageBytes,
-          legacyUncompressedCount: widget.library.legacyUncompressedCount,
-          dataDir: widget.library.booksDirectory.parent.path,
+  Future<void> _openAboutPage() async {
+    await Navigator.of(context).push<void>(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 240),
+        reverseTransitionDuration: const Duration(milliseconds: 200),
+        pageBuilder: (context, animation, secondaryAnimation) => AboutPage(
+          library: widget.library,
           onCompressLegacy: _compressLegacyBooks,
         ),
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0.04, 0),
+                end: Offset.zero,
+              ).animate(curved),
+              child: child,
+            ),
+          );
+        },
       ),
     );
   }
@@ -1570,7 +1585,7 @@ class _BookshelfPageState extends State<BookshelfPage> {
       AppThemePreference.light => Icons.light_mode_rounded,
       AppThemePreference.dark => Icons.dark_mode_rounded,
     };
-    final controlGap = adaptive.isMedium || tight ? 6.0 : 8.0;
+    final controlGap = tight ? 5.0 : (adaptive.isMedium ? 6.0 : 8.0);
 
     final hasCustomFontScale =
         (widget.settings.settings.uiFontScale - 1.0).abs() > 0.01 ||
@@ -1680,6 +1695,16 @@ class _BookshelfPageState extends State<BookshelfPage> {
           ),
         ),
       ),
+      SizedBox(width: controlGap),
+      _HeaderIconButton(
+        key: const Key('btn_open_about'),
+        tooltip: '关于',
+        icon: Icons.info_outline_rounded,
+        dense: dense,
+        surface: surface,
+        theme: theme,
+        onTap: _openAboutPage,
+      ),
     ];
 
     return Padding(
@@ -1696,7 +1721,7 @@ class _BookshelfPageState extends State<BookshelfPage> {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               InkWell(
-                onTap: _showAboutDialog,
+                onTap: _openAboutPage,
                 borderRadius: BorderRadius.circular(14),
                 child: Tooltip(
                   message: '关于拾卷',
@@ -1956,6 +1981,7 @@ class _StatusFilterChip extends StatelessWidget {
 
 class _HeaderIconButton extends StatelessWidget {
   const _HeaderIconButton({
+    super.key,
     required this.tooltip,
     required this.icon,
     required this.surface,
@@ -2821,123 +2847,6 @@ class _BookInfoDialog extends StatelessWidget {
                     child: Text(book.progress.isStarted ? '继续阅读' : '开始阅读'),
                   ),
                 ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AboutShijuanDialog extends StatelessWidget {
-  const _AboutShijuanDialog({
-    required this.bookCount,
-    required this.storageBytes,
-    required this.legacyUncompressedCount,
-    required this.dataDir,
-    required this.onCompressLegacy,
-  });
-
-  final int bookCount;
-  final int storageBytes;
-  final int legacyUncompressedCount;
-  final String dataDir;
-  final VoidCallback onCompressLegacy;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final surface = theme.extension<AppSurface>()!;
-    return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-      backgroundColor: surface.card,
-      surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(26, 28, 26, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const ShijuanLogo(size: 70, variant: ShijuanLogoVariant.emblem),
-              const SizedBox(height: 16),
-              Text(
-                '拾卷 · ShiJuan Reader',
-                style: AppTheme.serif(
-                  21,
-                  color: theme.colorScheme.onSurface,
-                  letterSpacing: 0.8,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '静心离线 · 多格式本地书库阅读器',
-                style: TextStyle(fontSize: 12.5, color: surface.muted),
-              ),
-              const SizedBox(height: 18),
-              Divider(height: 1, color: surface.hairline),
-              const SizedBox(height: 14),
-              _InfoRow(
-                label: '当前藏书',
-                value:
-                    '$bookCount 本 · 占用 ${Fmt.fileSize(storageBytes)}（Gzip 压缩存储）',
-              ),
-              _InfoRow(
-                label: '支持格式',
-                value: 'TXT · EPUB · MOBI · AZW3 · PDF · Word',
-              ),
-              _InfoRow(label: '书库目录', value: dataDir),
-              _InfoRow(
-                label: '内置字体',
-                value: '文楷 / 宋体 / 黑体（SIL OFL 1.1）',
-              ),
-              _InfoRow(
-                label: '阅读快捷键',
-                value: '← → 空格翻页 · M 菜单 · T 目录 · S 排版 · N 日夜',
-              ),
-              if (legacyUncompressedCount > 0) ...[
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: surface.tint,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: surface.hairline),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '检测到 $legacyUncompressedCount 本旧版未压缩书籍，可一键压缩以节省约 50% 空间',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: surface.muted,
-                            height: 1.45,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      TextButton(
-                        onPressed: () {
-                          Navigator.of(context).pop();
-                          onCompressLegacy();
-                        },
-                        child: const Text('一键压缩'),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 16),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('知道了'),
-                ),
               ),
             ],
           ),
