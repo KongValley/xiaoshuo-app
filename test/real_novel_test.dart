@@ -1,19 +1,26 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:path/path.dart' as p;
 import 'package:shijuan_reader/data/txt/parser.dart';
 
-/// Integration checks against the real test novels in the project root.
+/// Integration checks against the real test novels stored in `samples/`.
+File? _sampleNovelFile(String fileName) {
+  for (final candidate in ['samples/$fileName', fileName]) {
+    final file = File(candidate);
+    if (file.existsSync()) return file;
+  }
+  return null;
+}
+
 void main() {
   test('parses [sxsy.org]末世第一狠人.txt robustly including gap chapter 1365', () {
-    const path = '[sxsy.org]末世第一狠人.txt';
-    final file = File(path);
-    if (!file.existsSync()) return;
+    const fileName = '[sxsy.org]末世第一狠人.txt';
+    final file = _sampleNovelFile(fileName);
+    if (file == null) return;
 
     final parsed = TxtParser.parse(
       file.readAsBytesSync(),
-      fileName: p.basename(path),
+      fileName: fileName,
     );
 
     expect(parsed.title, '末世第一狠人');
@@ -38,13 +45,13 @@ void main() {
   });
 
   test('cleans watermarks/tags and deduplicates chapters in [sxsy.org]神医相师.txt', () {
-    const path = '[sxsy.org]神医相师.txt';
-    final file = File(path);
-    if (!file.existsSync()) return;
+    const fileName = '[sxsy.org]神医相师.txt';
+    final file = _sampleNovelFile(fileName);
+    if (file == null) return;
 
     final parsed = TxtParser.parse(
       file.readAsBytesSync(),
-      fileName: p.basename(path),
+      fileName: fileName,
     );
 
     expect(parsed.title, '神医相师');
@@ -64,13 +71,13 @@ void main() {
   });
 
   test('reflows comma-broken paragraphs & keeps 373 chapters in 离婚后娶了个大明星', () {
-    const path = '[sxsy.org]离婚后娶了个大明星 作者：大猫打小猫.txt';
-    final file = File(path);
-    if (!file.existsSync()) return;
+    const fileName = '[sxsy.org]离婚后娶了个大明星 作者：大猫打小猫.txt';
+    final file = _sampleNovelFile(fileName);
+    if (file == null) return;
 
     final parsed = TxtParser.parse(
       file.readAsBytesSync(),
-      fileName: p.basename(path),
+      fileName: fileName,
     );
 
     expect(parsed.title, '离婚后娶了个大明星');
@@ -85,13 +92,13 @@ void main() {
   });
 
   test('extracts author and emoji-prefixed chapters 113-114 in 从熔炉骑士开始耐力登神', () {
-    const path = '[sxsy.pw]从熔炉骑士开始耐力登神.txt';
-    final file = File(path);
-    if (!file.existsSync()) return;
+    const fileName = '[sxsy.pw]从熔炉骑士开始耐力登神.txt';
+    final file = _sampleNovelFile(fileName);
+    if (file == null) return;
 
     final parsed = TxtParser.parse(
       file.readAsBytesSync(),
-      fileName: p.basename(path),
+      fileName: fileName,
     );
 
     expect(parsed.title, '从熔炉骑士开始耐力登神');

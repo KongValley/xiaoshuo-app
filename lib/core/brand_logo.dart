@@ -4,16 +4,17 @@ import 'package:flutter/material.dart';
 
 /// Visual variant of the ShiJuan Reader brand mark.
 enum ShijuanLogoVariant {
-  /// Full rounded-square obsidian ink badge with bronze hairline and ivory folio.
+  /// Full rounded-square cream badge with tilted vermilion & gold folios.
   emblem,
 
-  /// Standalone open-folio mark without the outer badge background.
+  /// Standalone tilted folio mark without the outer badge background.
   mark,
 }
 
 /// Vector brand mark for 拾卷 (ShiJuan Reader):
-/// an open parchment folio anchored by a soft ink spine, cinnabar seal stamp,
-/// and folded silk bookmark ribbon.
+/// two dynamic overlapping slanted sheets in warm cream negative-space cut,
+/// pairing a vermilion foreground page, golden under-page, bookmark notch,
+/// oblique typography strokes, and folded bottom-right page curl.
 class ShijuanLogo extends StatelessWidget {
   const ShijuanLogo({
     super.key,
@@ -33,21 +34,9 @@ class ShijuanLogo extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final brightness = Theme.of(context).brightness;
-    final scheme = Theme.of(context).colorScheme;
-    final resolvedPage = pageColor ??
-        (variant == ShijuanLogoVariant.emblem
-            ? const Color(0xFFFAF3E6)
-            : (brightness == Brightness.dark
-                ? const Color(0xFFEDE2D0)
-                : const Color(0xFFFFFCF6)));
-    final resolvedInk = inkColor ??
-        (variant == ShijuanLogoVariant.emblem
-            ? const Color(0xFF211A14)
-            : scheme.onSurface);
-    final resolvedAccent = accentColor ??
-        (brightness == Brightness.dark
-            ? const Color(0xFFD66048)
-            : const Color(0xFFC4462E));
+    final resolvedBadge = pageColor ?? const Color(0xFFFFF9EE);
+    final resolvedUnderPage = inkColor ?? const Color(0xFFF2BF38);
+    final resolvedPrimary = accentColor ?? const Color(0xFFCF3A28);
 
     return SizedBox(
       width: size,
@@ -55,9 +44,9 @@ class ShijuanLogo extends StatelessWidget {
       child: CustomPaint(
         painter: ShijuanLogoPainter(
           variant: variant,
-          pageColor: resolvedPage,
-          inkColor: resolvedInk,
-          accentColor: resolvedAccent,
+          pageColor: resolvedBadge,
+          inkColor: resolvedUnderPage,
+          accentColor: resolvedPrimary,
           isDarkHost: brightness == Brightness.dark,
         ),
       ),
@@ -68,11 +57,12 @@ class ShijuanLogo extends StatelessWidget {
 class ShijuanLogoPainter extends CustomPainter {
   const ShijuanLogoPainter({
     this.variant = ShijuanLogoVariant.emblem,
-    this.pageColor = const Color(0xFFFAF3E6),
-    this.inkColor = const Color(0xFF211A14),
-    this.accentColor = const Color(0xFFC4462E),
+    this.pageColor = const Color(0xFFFFF9EE),
+    this.inkColor = const Color(0xFFF2BF38),
+    this.accentColor = const Color(0xFFCF3A28),
     this.isDarkHost = false,
     this.transparentBackdrop = false,
+    this.drawHairline = true,
   });
 
   final ShijuanLogoVariant variant;
@@ -81,6 +71,7 @@ class ShijuanLogoPainter extends CustomPainter {
   final Color accentColor;
   final bool isDarkHost;
   final bool transparentBackdrop;
+  final bool drawHairline;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -89,293 +80,140 @@ class ShijuanLogoPainter extends CustomPainter {
 
     canvas.save();
     canvas.translate((size.width - side) / 2, (size.height - side) / 2);
-    final s = side / 100.0;
+    final s = side / 120.0;
     canvas.scale(s, s);
 
     if (variant == ShijuanLogoVariant.emblem && !transparentBackdrop) {
       _paintEmblemBackdrop(canvas);
     }
 
-    _paintFolio(canvas);
+    _paintFolios(canvas);
 
     canvas.restore();
   }
 
   void _paintEmblemBackdrop(Canvas canvas) {
-    const outerRect = Rect.fromLTWH(0, 0, 100, 100);
+    const outerRect = Rect.fromLTWH(0, 0, 120, 120);
     final outerRRect = RRect.fromRectAndRadius(
       outerRect,
-      const Radius.circular(23),
+      const Radius.circular(28),
     );
+    canvas.drawRRect(outerRRect, Paint()..color = pageColor);
 
-    final bgPaint = Paint()
-      ..shader = const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [
-          Color(0xFF2C231B),
-          Color(0xFF1D1712),
-          Color(0xFF120E0B),
-        ],
-        stops: [0.0, 0.56, 1.0],
-      ).createShader(outerRect);
-    canvas.drawRRect(outerRRect, bgPaint);
-
-    // Subtle warm lamp halo centered slightly above the open folio.
-    final glowPaint = Paint()
-      ..shader = const RadialGradient(
-        center: Alignment(0.0, -0.35),
-        radius: 0.85,
-        colors: [
-          Color(0x28DFB47C),
-          Color(0x00DFB47C),
-        ],
-      ).createShader(outerRect);
-    canvas.drawRRect(outerRRect, glowPaint);
-
-    // Delicate bronze inner frame.
-    final frameRRect = RRect.fromRectAndRadius(
-      const Rect.fromLTWH(4.5, 4.5, 91, 91),
-      const Radius.circular(19),
-    );
-    final framePaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.15
-      ..shader = const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [
-          Color(0x52E6C798),
-          Color(0x16B7915F),
-          Color(0x36D1AA74),
-        ],
-      ).createShader(outerRect);
-    canvas.drawRRect(frameRRect, framePaint);
-  }
-
-  void _paintFolio(Canvas canvas) {
-    final isEmblem = variant == ShijuanLogoVariant.emblem;
-
-    canvas.save();
-    if (!isEmblem) {
-      canvas.translate(50, 50);
-      canvas.scale(1.20, 1.20);
-      canvas.translate(-50, -50);
-    } else {
-      canvas.translate(0, -1.5);
-    }
-
-    // Subtle warm ink-wash ring centered behind the folio (no handle illusion).
-    if (isEmblem && !transparentBackdrop) {
-      final haloPaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.85
-        ..color = const Color(0x1EE3C496);
-      canvas.drawCircle(const Offset(50, 50), 37.5, haloPaint);
-    }
-
-    // Hardcover / thick outer deck edge beneath the pages.
-    final coverPath = Path()
-      ..moveTo(15.5, 31.5)
-      ..quadraticBezierTo(15.5, 28.0, 19.0, 28.5)
-      ..quadraticBezierTo(36.5, 30.2, 50.0, 35.8)
-      ..quadraticBezierTo(63.5, 30.2, 81.0, 28.5)
-      ..quadraticBezierTo(84.5, 28.0, 84.5, 31.5)
-      ..lineTo(84.5, 73.5)
-      ..quadraticBezierTo(84.5, 77.0, 80.5, 76.6)
-      ..quadraticBezierTo(63.5, 75.2, 50.0, 80.6)
-      ..quadraticBezierTo(36.5, 75.2, 19.5, 76.6)
-      ..quadraticBezierTo(15.5, 77.0, 15.5, 73.5)
-      ..close();
-
-    if (isEmblem) {
-      canvas.drawPath(
-        coverPath.shift(const Offset(0, 2.6)),
-        Paint()..color = const Color(0x62000000),
+    if (drawHairline && !isDarkHost) {
+      final hairline = RRect.fromRectAndRadius(
+        const Rect.fromLTWH(0.65, 0.65, 118.7, 118.7),
+        const Radius.circular(27.35),
+      );
+      canvas.drawRRect(
+        hairline,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2
+          ..color = const Color(0x16734F30),
       );
     }
+  }
 
-    final deckColor = isEmblem
-        ? const Color(0xFFA88C67)
-        : (isDarkHost ? const Color(0xFF8C775E) : const Color(0xFFCBB89D));
-    canvas.drawPath(coverPath, Paint()..color = deckColor);
+  void _paintFolios(Canvas canvas) {
+    final isEmblem = variant == ShijuanLogoVariant.emblem;
+    const layerBounds = Rect.fromLTWH(-12, -12, 144, 144);
+    final clearPaint = Paint()..blendMode = BlendMode.clear;
+    const tiltBack = 9.0 * math.pi / 180.0;
+    const tiltFront = -7.0 * math.pi / 180.0;
 
-    // Middle layered page deck edge.
-    final midDeckPath = Path()
-      ..moveTo(17.8, 28.8)
-      ..quadraticBezierTo(17.8, 25.5, 21.2, 26.0)
-      ..quadraticBezierTo(37.0, 27.5, 50.0, 33.4)
-      ..quadraticBezierTo(63.0, 27.5, 78.8, 26.0)
-      ..quadraticBezierTo(82.2, 25.5, 82.2, 28.8)
-      ..lineTo(82.2, 71.2)
-      ..quadraticBezierTo(82.2, 74.2, 78.8, 73.9)
-      ..quadraticBezierTo(63.0, 72.6, 50.0, 78.2)
-      ..quadraticBezierTo(37.0, 72.6, 21.2, 73.9)
-      ..quadraticBezierTo(17.8, 74.2, 17.8, 71.2)
-      ..close();
-    final midDeckColor = isEmblem
-        ? const Color(0xFFD2BE9F)
-        : (isDarkHost ? const Color(0xFFAA957B) : const Color(0xFFE0D1BA));
-    canvas.drawPath(midDeckPath, Paint()..color = midDeckColor);
-
-    // Left page (brighter lit side).
-    final leftPage = Path()
-      ..moveTo(50.0, 31.2)
-      ..quadraticBezierTo(37.5, 23.0, 22.5, 23.0)
-      ..quadraticBezierTo(19.8, 23.0, 19.8, 25.8)
-      ..lineTo(19.8, 68.4)
-      ..quadraticBezierTo(19.8, 71.2, 22.6, 70.9)
-      ..quadraticBezierTo(37.8, 69.4, 50.0, 76.0)
-      ..close();
-
-    final leftEnd = Color.lerp(pageColor, const Color(0xFFDDCBB0), 0.22)!;
-    canvas.drawPath(
-      leftPage,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [pageColor, leftEnd],
-        ).createShader(const Rect.fromLTWH(19, 23, 31, 53)),
-    );
-
-    // Right page (soft shaded side).
-    final rightPage = Path()
-      ..moveTo(50.0, 31.2)
-      ..quadraticBezierTo(62.5, 23.0, 77.5, 23.0)
-      ..quadraticBezierTo(80.2, 23.0, 80.2, 25.8)
-      ..lineTo(80.2, 68.4)
-      ..quadraticBezierTo(80.2, 71.2, 77.4, 70.9)
-      ..quadraticBezierTo(62.2, 69.4, 50.0, 76.0)
-      ..close();
-
-    final rightStart = Color.lerp(pageColor, const Color(0xFFE5D4BA), 0.34)!;
-    final rightEnd = Color.lerp(pageColor, const Color(0xFFCBB596), 0.52)!;
-    canvas.drawPath(
-      rightPage,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [rightStart, rightEnd],
-        ).createShader(const Rect.fromLTWH(50, 23, 31, 53)),
-    );
-
+    canvas.save();
     if (!isEmblem) {
-      final outline = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.35
-        ..color = inkColor.withValues(alpha: isDarkHost ? 0.36 : 0.22);
-      canvas.drawPath(leftPage, outline);
-      canvas.drawPath(rightPage, outline);
+      canvas.translate(60, 60);
+      canvas.scale(1.18, 1.18);
+      canvas.translate(-60, -60);
     }
 
-    // Center gutter shadow & delicate paper fold crease, clipped cleanly to the pages.
-    final pagesUnion = Path.combine(PathOperation.union, leftPage, rightPage);
+    // 1. Rear golden lifted sheet, cleanly carved around the foreground page.
+    canvas.saveLayer(layerBounds, Paint());
     canvas.save();
-    canvas.clipPath(pagesUnion);
-    const gutterRect = Rect.fromLTWH(43.5, 23.0, 13.0, 55.0);
-    canvas.drawRect(
-      gutterRect,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.centerLeft,
-          end: Alignment.centerRight,
-          colors: [
-            Colors.transparent,
-            Color(0x2221160E),
-            Color(0x46180F09),
-            Color(0x2021160E),
-            Colors.transparent,
-          ],
-          stops: [0.0, 0.35, 0.5, 0.65, 1.0],
-        ).createShader(gutterRect),
+    canvas.translate(60, 60);
+    canvas.rotate(tiltBack);
+    canvas.translate(-60, -60);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(34, 20, 62, 57),
+        const Radius.circular(6),
+      ),
+      Paint()..color = inkColor,
     );
     canvas.restore();
 
-    canvas.drawLine(
-      const Offset(50.0, 31.6),
-      const Offset(50.0, 75.5),
-      Paint()
-        ..strokeWidth = 0.85
-        ..strokeCap = StrokeCap.round
-        ..color = const Color(0xFF4A3A2B).withValues(alpha: 0.42),
-    );
-
-    // Delicate typography lines on left page.
-    final textStroke = Paint()
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 1.75
-      ..color = (isEmblem ? const Color(0xFF3E3024) : inkColor)
-          .withValues(alpha: 0.24);
-    canvas.drawLine(const Offset(26.0, 35.0), const Offset(43.2, 36.6), textStroke);
-    canvas.drawLine(const Offset(26.0, 41.6), const Offset(43.2, 43.2), textStroke);
-    canvas.drawLine(const Offset(26.0, 48.2), const Offset(38.5, 49.4), textStroke);
-
-    // Subtle right-page colophon lines neatly below the bookmark ribbon.
-    final rightStroke = Paint()
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 1.6
-      ..color = (isEmblem ? const Color(0xFF3E3024) : inkColor)
-          .withValues(alpha: 0.14);
-    canvas.drawLine(const Offset(56.8, 55.8), const Offset(72.8, 54.6), rightStroke);
-    canvas.drawLine(const Offset(56.8, 61.8), const Offset(68.0, 61.0), rightStroke);
-
-    // Cinnabar red chop seal with delicate carved strokes on lower-left page.
-    final sealRect = RRect.fromRectAndRadius(
-      const Rect.fromLTWH(26.0, 56.2, 7.6, 7.6),
-      const Radius.circular(1.4),
-    );
+    // Carve transparent negative-space separation channel around front folio.
+    canvas.save();
+    canvas.translate(60, 60);
+    canvas.rotate(tiltFront);
+    canvas.translate(-60, -60);
     canvas.drawRRect(
-      sealRect,
-      Paint()..color = accentColor.withValues(alpha: 0.90),
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(21, 21, 64, 80),
+        const Radius.circular(8),
+      ),
+      clearPaint,
     );
-    final sealCarve = Paint()
-      ..strokeWidth = 0.9
-      ..strokeCap = StrokeCap.round
-      ..color = pageColor.withValues(alpha: 0.88);
-    canvas.drawLine(const Offset(28.0, 58.6), const Offset(31.6, 58.6), sealCarve);
-    canvas.drawLine(const Offset(29.8, 57.8), const Offset(29.8, 62.0), sealCarve);
-    canvas.drawLine(const Offset(27.8, 61.4), const Offset(31.8, 61.4), sealCarve);
+    canvas.restore();
+    canvas.restore(); // Commit rear golden sheet layer.
 
-    // Folded cinnabar silk bookmark ribbon draping over top-right page edge.
-    // Tiny dark fold lip peeking over the page top edge.
-    final ribbonFoldBack = Path()
-      ..moveTo(64.5, 22.8)
-      ..lineTo(72.5, 22.2)
-      ..lineTo(72.5, 24.4)
-      ..lineTo(64.5, 24.8)
+    // 2. Foreground vermilion sheet with negative-space cutouts & corner curl.
+    canvas.saveLayer(layerBounds, Paint());
+    canvas.translate(60, 60);
+    canvas.rotate(tiltFront);
+    canvas.translate(-60, -60);
+
+    final frontSheet = Path()
+      ..moveTo(25, 29)
+      ..quadraticBezierTo(25, 24, 30, 24)
+      ..lineTo(76, 24)
+      ..quadraticBezierTo(81, 24, 81, 29)
+      ..lineTo(80.6, 80.5)
+      ..lineTo(66.5, 94.6)
+      ..lineTo(30, 95)
+      ..quadraticBezierTo(25, 95, 25, 90)
       ..close();
-    canvas.drawPath(
-      ribbonFoldBack,
-      Paint()..color = Color.lerp(accentColor, Colors.black, 0.35)!,
-    );
+    canvas.drawPath(frontSheet, Paint()..color = accentColor);
 
-    final ribbon = Path()
-      ..moveTo(64.5, 23.8)
-      ..lineTo(72.5, 23.0)
-      ..lineTo(72.5, 48.5)
-      ..lineTo(68.5, 44.0)
-      ..lineTo(64.5, 48.5)
+    // Swallowtail bookmark cutout punching cleanly through top-right edge.
+    final bookmarkCut = Path()
+      ..moveTo(55, 23.2)
+      ..lineTo(69, 23.2)
+      ..lineTo(69, 49)
+      ..lineTo(62, 43)
+      ..lineTo(55, 49)
       ..close();
-    canvas.drawPath(
-      ribbon.shift(const Offset(-0.7, 1.0)),
-      Paint()..color = const Color(0x1E000000),
-    );
-    canvas.drawPath(
-      ribbon,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Color.lerp(accentColor, Colors.white, 0.14)!,
-            accentColor,
-            Color.lerp(accentColor, Colors.black, 0.16)!,
-          ],
-        ).createShader(const Rect.fromLTWH(64, 23, 9, 26)),
-    );
+    canvas.drawPath(bookmarkCut, clearPaint);
 
+    // Two oblique typography cut strips echoing the forward slant.
+    final line1 = Path()
+      ..moveTo(35, 61)
+      ..lineTo(58, 58.5)
+      ..lineTo(56.5, 64.5)
+      ..lineTo(33.5, 67)
+      ..close();
+    final line2 = Path()
+      ..moveTo(35, 72.5)
+      ..lineTo(51, 70.7)
+      ..lineTo(49.5, 76.7)
+      ..lineTo(33.5, 78.5)
+      ..close();
+    canvas.drawPath(line1, clearPaint);
+    canvas.drawPath(line2, clearPaint);
+
+    // Folded bottom-right paper curl in soft coral tint.
+    final curlColor = Color.lerp(accentColor, Colors.white, 0.56)!;
+    final curl = Path()
+      ..moveTo(66, 95.3)
+      ..lineTo(66, 85)
+      ..quadraticBezierTo(66, 80, 71, 80)
+      ..lineTo(81.3, 80)
+      ..close();
+    canvas.drawPath(curl, Paint()..color = curlColor);
+
+    canvas.restore(); // Commit foreground sheet layer.
     canvas.restore();
   }
 
@@ -386,7 +224,8 @@ class ShijuanLogoPainter extends CustomPainter {
       oldDelegate.inkColor != inkColor ||
       oldDelegate.accentColor != accentColor ||
       oldDelegate.isDarkHost != isDarkHost ||
-      oldDelegate.transparentBackdrop != transparentBackdrop;
+      oldDelegate.transparentBackdrop != transparentBackdrop ||
+      oldDelegate.drawHairline != drawHairline;
 }
 
 /// Brand lockup displaying the vector mark alongside the serif wordmark.

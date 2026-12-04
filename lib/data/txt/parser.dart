@@ -38,7 +38,7 @@ class ParsedNovel {
 class TxtParser {
   TxtParser._();
 
-  static const int _maxHeadingLength = 64;
+  static const int _maxHeadingLength = 128;
   static const int _maxChapterChars = 20000;
 
   static ParsedNovel parse(
@@ -126,7 +126,13 @@ class TxtParser {
     if (text == null) return false;
     if (_isLikelyProseFalseHeading(text)) return false;
     if (_combinedVolumeCnHeading.hasMatch(text)) return true;
+    final cnRange = _cnRangeHeading.firstMatch(text);
+    if (cnRange != null && _validCnRangeMatch(cnRange)) return true;
     if (_cnHeading.hasMatch(text)) return true;
+    final omittedRange = _omittedDiRangeHeading.firstMatch(text);
+    if (omittedRange != null && _validOmittedRangeMatch(text, omittedRange)) {
+      return true;
+    }
     final omittedCn = _omittedDiChapterHeading.firstMatch(text);
     if (omittedCn != null && _validOmittedDiHeading(text, omittedCn.group(3))) {
       return true;
@@ -154,14 +160,21 @@ class TxtParser {
   /// before any regex or string trimming work happens.
   static bool mightStartWithHeading(String rawLine) {
     final len = rawLine.length;
-    if (len == 0 || len > 96) return false;
+    if (len == 0 || len > _maxHeadingLength + 32) return false;
     var i = 0;
     while (i < len) {
       final u = rawLine.codeUnitAt(i);
       if (u != 0x20 && u != 0x09 && u != 0x3000) break;
       i++;
     }
-    if (i >= len || len - i > _maxHeadingLength) return false;
+    if (i >= len) return false;
+    var end = len - 1;
+    while (end > i) {
+      final u = rawLine.codeUnitAt(end);
+      if (u != 0x20 && u != 0x09 && u != 0x3000) break;
+      end--;
+    }
+    if (end - i + 1 > _maxHeadingLength) return false;
     final first = rawLine.codeUnitAt(i);
     // Speech quotes never start a chapter heading.
     if (first == 0x201C || // “
@@ -179,14 +192,8 @@ class TxtParser {
           '第序楔前引内作尾终后番大结外完上卷正零一二两兩三四五六七八九十百千万萬'
           '壹贰貳叁參肆伍陆陸柒捌玖拾佰仟廿卄卅卌间間幕最特文人设設小跋篇';
       if (starters.contains(rawLine[i])) return true;
-      var end = len - 1;
-      while (end > i) {
-        final u = rawLine.codeUnitAt(end);
-        if (u != 0x20 && u != 0x09 && u != 0x3000) break;
-        end--;
-      }
       final tail = rawLine.codeUnitAt(end);
-      return (tail == 0x0029 || tail == 0xFF09) && (end - i + 1) <= 28;
+      return (tail == 0x0029 || tail == 0xFF09) && (end - i + 1) <= 44;
     }
     return true;
   }
@@ -204,9 +211,18 @@ class TxtParser {
     '^(?:第\\s*[$_cnNumChars]{1,8}\\s*[卷巻部集篇]|卷\\s*[$_cnNumChars]{1,6})'
     '\\s+(第\\s*[$_cnNumChars]{1,12}\\s*[章节節回话話篇幕](?:[\\s、.．:：·\\-—_]?\\s*.*)?)\$',
   );
+  static final RegExp _cnRangeHeading = RegExp(
+    '^第\\s*([$_cnNumChars]{1,12})\\s*(?:[-—－~～至到]+)\\s*'
+    '第?\\s*([$_cnNumChars]{1,12})\\s*([$_unitChars])'
+    '(?:\\s*[、.．:：·\\-—_]?\\s*(.*))?\$',
+  );
   static final RegExp _cnHeading = RegExp(
     '^第\\s*([$_cnNumChars]{1,12})\\s*([$_unitChars])'
     '(?:\\s*[、.．:：·\\-—_]?\\s*(.*))?\$',
+  );
+  // Matches `01-10章`, `1~10回 标题` where leading `第` is omitted on a range.
+  static final RegExp _omittedDiRangeHeading = RegExp(
+    r'^(\d{1,5})\s*(?:[-—－~～至到]+)\s*(\d{1,5})\s*([章节節回卷巻集话話篇])(?:\s*[、.．:：·\-—_]?\s*(.*))?$',
   );
   // Matches `01章`, `01章 标题`, `12章：标题` where leading `第` is omitted.
   static final RegExp _omittedDiChapterHeading = RegExp(
@@ -220,7 +236,7 @@ class TxtParser {
   static final RegExp _hyphenNumericHeading =
       RegExp(r'^(\d{1,3})-(\d{1,4})\s+(\S.*)$');
   static final RegExp _suffixNumberedHeading = RegExp(
-    '^([^\\s，。！？；："\'「」『』]{1,18})\\s*[（(]([0-9]{1,4}|[$_cnNumChars]{1,6})[)）]\$',
+    '^([^\\s，。！？；："\'「」『』]{1,36})\\s*[（(]([0-9]{1,4}|[$_cnNumChars]{1,6})[)）]\$',
   );
   static final RegExp _omittedDiProseStart = RegExp(
     r'^(?:之后|以后|之前|以前|左右|上下|以上|以下|多字|万字|千字|百字|里|中|内|外|的|了|才|就|都|也|还|只|没|没有|程|法|鱼|句|目|节|合|生|熟|头|家|想|电池|课|车厢|比赛|训练)',
@@ -302,16 +318,57 @@ class TxtParser {
         }
       }
 
-      final cnMatch = _cnHeading.firstMatch(text);
-      if (cnMatch != null) {
-        final unit = cnMatch.group(2) ?? '';
+      final cnRangeMatch = _cnRangeHeading.firstMatch(text);
+      if (cnRangeMatch != null && _validCnRangeMatch(cnRangeMatch)) {
+        final startNum = _parseFlexibleNumber(cnRangeMatch.group(1) ?? '');
+        final endNum = _parseFlexibleNumber(cnRangeMatch.group(2) ?? '');
         cn.add(
           _Heading(
             index,
             text,
-            number: _parseFlexibleNumber(cnMatch.group(1) ?? ''),
+            number: startNum,
+            endNumber: endNum,
+            unit: cnRangeMatch.group(3) ?? '',
+            style: _HeadingStyle.cn,
+          ),
+        );
+        continue;
+      }
+
+      final cnMatch = _cnHeading.firstMatch(text);
+      if (cnMatch != null) {
+        final unit = cnMatch.group(2) ?? '';
+        final startNum = _parseFlexibleNumber(cnMatch.group(1) ?? '');
+        final endNum =
+            _extractTrailingRangeEnd(startNum, unit, cnMatch.group(3));
+        cn.add(
+          _Heading(
+            index,
+            text,
+            number: startNum,
+            endNumber: endNum,
             unit: unit,
             style: _HeadingStyle.cn,
+          ),
+        );
+        continue;
+      }
+
+      final omittedRangeMatch = _omittedDiRangeHeading.firstMatch(text);
+      if (omittedRangeMatch != null &&
+          _validOmittedRangeMatch(text, omittedRangeMatch)) {
+        final startNum = int.tryParse(omittedRangeMatch.group(1) ?? '');
+        final endNum = int.tryParse(omittedRangeMatch.group(2) ?? '');
+        final unit = omittedRangeMatch.group(3) ?? '';
+        final target = unit == '章' ? cn : omittedOther;
+        target.add(
+          _Heading(
+            index,
+            text,
+            number: startNum,
+            endNumber: endNum,
+            unit: unit,
+            style: unit == '章' ? _HeadingStyle.cn : _HeadingStyle.numeric,
           ),
         );
         continue;
@@ -666,7 +723,7 @@ class TxtParser {
       for (var pIdx = startPara; pIdx <= endPara; pIdx++) {
         final cand = _normalizeHeadingText(paragraphs[pIdx]);
         if (cand == null ||
-            cand.length > 48 ||
+            cand.length > _maxHeadingLength ||
             _isLikelyProseFalseHeading(cand)) {
           continue;
         }
@@ -694,11 +751,12 @@ class TxtParser {
     for (var i = 0; i + 1 < numbered.length; i++) {
       final a = numbered[i];
       final b = numbered[i + 1];
-      if (b.number! > a.number! + 1) {
+      final expectedNext = (a.endNumber ?? a.number!) + 1;
+      if (b.number! > expectedNext) {
         scanRange(
           a.paragraphIndex + 1,
           b.paragraphIndex - 1,
-          a.number! + 1,
+          expectedNext,
           b.number! - 1,
         );
       }
@@ -707,11 +765,12 @@ class TxtParser {
     // Also check immediately after the last numbered chapter in case the final
     // chapter missed its separator space (e.g. `374大结局`).
     final last = numbered.last;
+    final afterLast = (last.endNumber ?? last.number!) + 1;
     scanRange(
       last.paragraphIndex + 1,
       paragraphs.length - 1,
-      last.number! + 1,
-      last.number! + 2,
+      afterLast,
+      afterLast + 1,
     );
 
     if (added.isEmpty) return base;
@@ -743,14 +802,14 @@ class TxtParser {
   }) {
     final m = RegExp(
       numericOnly
-          ? r'^(\d{1,5})([^\d\s点年月日时分秒元块米斤克两吨号楼层倍岁%％].{0,40})$'
-          : r'^(?:第\s*)?(\d{1,5})\s*(?:[章节回])?\s*([^\d\s点年月日时分秒元块米斤克两吨号楼层倍岁%％].{0,40})$',
+          ? r'^(\d{1,5})([^\d\s点年月日时分秒元块米斤克两吨号楼层倍岁%％].{0,115})$'
+          : r'^(?:第\s*)?(\d{1,5})\s*(?:[章节回])?\s*([^\d\s点年月日时分秒元块米斤克两吨号楼层倍岁%％].{0,115})$',
     ).firstMatch(cand);
     if (m == null) return null;
     final numVal = int.tryParse(m.group(1) ?? '');
     if (numVal == null || numVal < minNum || numVal > maxNum) return null;
     final rest = (m.group(2) ?? '').trim();
-    if (rest.isEmpty || rest.length > 38) return null;
+    if (rest.isEmpty || rest.length > 118) return null;
     // Reject obvious narrative sentences masquerading as numbered lines.
     if (rest.contains('，') && rest.contains('。') && rest.length > 20) {
       return null;
@@ -776,6 +835,7 @@ class TxtParser {
           _canonicalHeadingKey(prev.title) == _canonicalHeadingKey(cur.title);
       final sameNum = prev.number != null &&
           prev.number == cur.number &&
+          prev.endNumber == cur.endNumber &&
           prev.unit == cur.unit &&
           cur.paragraphIndex - prev.paragraphIndex <= 3;
 
@@ -826,7 +886,9 @@ class TxtParser {
     final trimmed = (rest ?? '').trim();
     if (trimmed.isEmpty) return true;
     if (_omittedDiProseStart.hasMatch(trimmed)) return false;
-    if (full.length > 42 && (trimmed.contains('，') || trimmed.endsWith('。'))) {
+    if (full.length > 42 &&
+        ((trimmed.contains('，') && trimmed.contains('。')) ||
+            trimmed.endsWith('。'))) {
       return false;
     }
     return true;
@@ -856,7 +918,9 @@ class TxtParser {
     if (rest == null) return false;
     final trimmed = rest.trim();
     if (trimmed.isEmpty) return false;
-    if (full.length > 42 && (trimmed.contains('，') || trimmed.endsWith('。'))) {
+    if (full.length > 42 &&
+        ((trimmed.contains('，') && trimmed.contains('。')) ||
+            trimmed.endsWith('。'))) {
       return false;
     }
     return true;
@@ -878,8 +942,59 @@ class TxtParser {
     return false;
   }
 
+  static bool _validCnRangeMatch(RegExpMatch match) {
+    final start = _parseFlexibleNumber(match.group(1) ?? '');
+    final end = _parseFlexibleNumber(match.group(2) ?? '');
+    return start != null && end != null && end > start && end - start <= 100;
+  }
+
+  static bool _validOmittedRangeMatch(String full, RegExpMatch match) {
+    final start = int.tryParse(match.group(1) ?? '');
+    final end = int.tryParse(match.group(2) ?? '');
+    if (start == null || end == null || end <= start || end - start > 100) {
+      return false;
+    }
+    return _validOmittedDiHeading(full, match.group(4));
+  }
+
+  static int? _extractTrailingRangeEnd(
+    int? startNum,
+    String unit,
+    String? rest,
+  ) {
+    if (startNum == null || rest == null || rest.isEmpty) return null;
+    final escapedUnit = RegExp.escape(unit);
+    final match = RegExp(
+      '^(?:[~～至到\\-—－]+\\s*)?'
+      '(?:第\\s*([$_cnNumChars]{1,12})\\s*$escapedUnit|'
+      '([0-9]{1,5})\\s*$escapedUnit)'
+      '(?=\$|[\\s、.．:：·\\-—_（(【\\[])',
+    ).firstMatch(rest.trim());
+    if (match == null) return null;
+    final endVal = _parseFlexibleNumber(match.group(1) ?? match.group(2) ?? '');
+    if (endVal == null || endVal <= startNum || endVal - startNum > 100) {
+      return null;
+    }
+    return endVal;
+  }
+
+  static bool _isExplicitLongHeadingCandidate(String rawTrimmed, String text) =>
+      _combinedVolumeCnHeading.hasMatch(text) ||
+      _cnRangeHeading.hasMatch(text) ||
+      _cnHeading.hasMatch(text) ||
+      _omittedDiRangeHeading.hasMatch(text) ||
+      _omittedDiChapterHeading.hasMatch(text) ||
+      _omittedDiOtherHeading.hasMatch(text) ||
+      _englishHeading.hasMatch(text) ||
+      _hyphenNumericHeading.hasMatch(text) ||
+      _numericBracketHeading.hasMatch(text) ||
+      _numericSpace.hasMatch(text) ||
+      _numericDot.hasMatch(text) ||
+      _markdownHeading.hasMatch(rawTrimmed);
+
   static String? _normalizeHeadingText(String raw) {
-    var text = raw.trim();
+    final rawTrimmed = raw.trim();
+    var text = rawTrimmed;
     if (text.isEmpty || text.length > _maxHeadingLength) return null;
     text = _toAsciiDigits(text);
     text = text.replaceFirst(RegExp(r'^#{1,6}\s*'), '');
@@ -893,10 +1008,10 @@ class TxtParser {
     // Unwrap matching brackets wrapping an entire `第...` or `01章...` heading.
     text = text.replaceFirstMapped(
       RegExp(
-        r'^(?:【((?:第|\d{1,5}\s*[章节回卷])[^】]{0,54})】|'
-        r'\[((?:第|\d{1,5}\s*[章节回卷])[^\]]{0,54})\]|'
-        r'（((?:第|\d{1,5}\s*[章节回卷])[^）]{0,54})）|'
-        r'\(((?:第|\d{1,5}\s*[章节回卷])[^)]{0,54})\))$',
+        r'^(?:【((?:第|\d{1,5}\s*[章节回卷])[^】]{0,122})】|'
+        r'\[((?:第|\d{1,5}\s*[章节回卷])[^\]]{0,122})\]|'
+        r'（((?:第|\d{1,5}\s*[章节回卷])[^）]{0,122})）|'
+        r'\(((?:第|\d{1,5}\s*[章节回卷])[^)]{0,122})\))$',
       ),
       (m) => m.group(1) ?? m.group(2) ?? m.group(3) ?? m.group(4) ?? text,
     );
@@ -905,8 +1020,7 @@ class TxtParser {
     text = text.replaceAll(RegExp(r'[：:·\-—_\s]+$'), '').trim();
     if (text.isEmpty) return null;
     if (text.length > 48 &&
-        !_cnHeading.hasMatch(text) &&
-        !_omittedDiChapterHeading.hasMatch(text)) {
+        !_isExplicitLongHeadingCandidate(rawTrimmed, text)) {
       return null;
     }
     return _cleanTitle(text);
@@ -1300,6 +1414,7 @@ class _Heading {
     this.paragraphIndex,
     this.title, {
     this.number,
+    this.endNumber,
     this.unit = '',
     this.style = _HeadingStyle.cn,
   });
@@ -1307,6 +1422,7 @@ class _Heading {
   final int paragraphIndex;
   final String title;
   final int? number;
+  final int? endNumber;
   final String unit;
   final _HeadingStyle style;
 }

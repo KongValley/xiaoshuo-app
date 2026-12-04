@@ -501,5 +501,108 @@ Chapter Twenty
         ['第一卷 風起', '001 启航', '002 暗礁', '003 转机', '004 入港'],
       );
     });
+
+    test('supports long chapter titles up to 120 chars without prose false positives', () {
+      const ch1Title =
+          '第1章 关于我在异世界迷宫深处偶遇一位手持巨剑的黑发少女，并且阴差阳错成了她的专属厨师这件事的前半部分记录（测试七十余字至百字）';
+      const ch2Title =
+          '第十三章 当北风呼啸着掠过荒原尽头的古老城墙与冰封河谷时，远征军终于迎来了决定大陆百年命运的破晓之战（一百零二字以内长标题验证）';
+      const ch3Title =
+          '014章 黎明之前站在雪峰祭坛顶端望向东方海平面时，终于明白当年先贤留下的那行铭文背后究竟隐藏着怎样的秘密与约定（百字超长章名测试）';
+
+      final cnLong = _parse('''
+$ch1Title
+　　清晨的风带着炉火余温吹进木屋，案板上刚切好的蔬菜还挂着水珠，一切看上去平静如常。
+一开始大家顺着山腰慢慢往前走了很远，直到看见峡谷深处亮起微弱的篝火光影，才终于确认营地方向并没有偏离太多。
+
+【$ch2Title】
+　　城头战鼓连响三声，守军迅速列阵，长矛在残月微光下泛起一排冷冽的金属光泽。
+
+$ch3Title
+　　雪风卷着云雾散开，朝阳跃出海平线，漫长旅途终于揭开最后一重帷幕。
+''');
+      expect(
+        cnLong.chapters.map((c) => c.title).toList(),
+        [ch1Title, ch2Title, ch3Title],
+      );
+
+      const eng1 =
+          'Chapter 1: The Extraordinary Long Light-Novel Style Opening Subtitle With Nearly Ninety Characters';
+      const eng2 =
+          'Chapter 2: Across the Endless Frozen Frontier Where Ancient Stone Watchtowers Still Burn Against the Night';
+      final engLong = _parse('''
+$eng1
+　　As dawn broke above the frozen ridge, the signal horns sounded across the valley floor.
+
+$eng2
+　　Torchlight flickered along the high parapets while scouts rode through the northern gate.
+''');
+      expect(
+        engLong.chapters.map((c) => c.title).toList(),
+        [eng1, eng2],
+      );
+
+      const n1 =
+          '001 关于我在江南古镇雨夜中偶然买下一本没有署名的旧书，结果发现每一页都能映出过去往事的奇异经历与后续风波';
+      const n2 =
+          '002 夜半钟声响起之后，茶肆角落那位戴着竹笠的陌生旅人忽然开口讲述起三十年前失踪商队的下落与隐秘线索';
+      const n3 =
+          '003 晨雾渐渐散去，青石长街尽头出现了一辆没有车夫却缓缓停在老宅门前的漆木马车，车帘背后似乎有人在低声呼唤';
+
+      final numLong = _parse('''
+$n1
+　　第一段正文叙述窗外绵密细雨打在青瓦檐角，茶水渐渐凉透，灯芯偶尔发出一声轻微爆响。
+
+$n2
+　　第二段正文写两人隔桌对坐，老钟表指针指向子夜十二点，廊下风铃忽然无风自动起来。
+
+$n3
+　　第三段正文讲述晨光照进深巷石阶，他推开吱呀作响的木门，迎面吹来潮湿却清新的泥土气息。
+''');
+      expect(
+        numLong.chapters.map((c) => c.title).toList(),
+        [n1, n2, n3],
+      );
+    });
+
+    test('supports range headings like 第1章-第10章 and 第1-10章 without false gap splits', () {
+      final range1 = _parse('''
+第1章-第10章
+　　“主播NB，主播666！”
+3个人同时涌入直播间刷屏。
+第5次挑战副本的记录被刷新了。
+
+第11章-第20章
+　　“太强了！我没想到这个游戏居然有人能够通关？！”
+
+第21章-第30章 决战合集
+　　夜色深沉，全服玩家齐聚主城广场等待最终倒计时。
+''');
+      expect(
+        range1.chapters.map((c) => c.title).toList(),
+        ['第1章-第10章', '第11章-第20章', '第21章-第30章 决战合集'],
+      );
+      final slice0 = range1.content.substring(
+        range1.chapters.first.start,
+        range1.chapters.first.end,
+      );
+      expect(slice0, contains('3个人同时涌入直播间刷屏'));
+      expect(slice0, contains('第5次挑战副本的记录被刷新了'));
+
+      final range2 = _parse('''
+第1-10章 上卷合集
+　　山风穿过古刹残垣，少年的剑锋在夕阳下泛起微光。
+
+第11～20章 中卷合集
+　　大雪封山之后，驿站里只剩下一盏如豆油灯。
+
+21-30章 终局篇
+　　钟声响彻云海，一切恩怨都在黎明前尘埃落定。
+''');
+      expect(
+        range2.chapters.map((c) => c.title).toList(),
+        ['第1-10章 上卷合集', '第11～20章 中卷合集', '21-30章 终局篇'],
+      );
+    });
   });
 }
