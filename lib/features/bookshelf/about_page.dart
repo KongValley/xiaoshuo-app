@@ -28,7 +28,7 @@ class AboutPage extends StatelessWidget {
   final ExternalUrlLauncher? onOpenUrl;
 
   static const String appName = '拾卷 · ShiJuan Reader';
-  static const String appVersion = 'v1.3.1';
+  static const String appVersion = 'v1.3.2';
   static const String githubName = '大鹏';
   static const String githubUsername = 'KongValley';
   static const String githubAvatarAsset = 'assets/images/github_avatar.jpg';

@@ -96,7 +96,7 @@ lib/
     reader/             分页器、阅读控制器（含双页对开）、阅读页、目录书签/排版面板
   data/native_import.dart  Android 系统文件选择器与缓存清理桥接
 tool/                   分章报告与书库播种脚本
-assets/                 应用图标图片与 OFL 授权的阅读字体子集
+assets/                 应用图标、品牌矢量主文件（印卷 S 门）与 OFL 授权的阅读字体子集
 ```
 
 ## 字体

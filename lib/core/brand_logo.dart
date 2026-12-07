@@ -4,17 +4,16 @@ import 'package:flutter/material.dart';
 
 /// Visual variant of the ShiJuan Reader brand mark.
 enum ShijuanLogoVariant {
-  /// Full rounded-square cream badge with tilted vermilion & gold folios.
+  /// Full rounded-square warm paper badge housing the vermilion Scroll Seal S.
   emblem,
 
-  /// Standalone tilted folio mark without the outer badge background.
+  /// Standalone Scroll Seal S mark without the outer badge background.
   mark,
 }
 
 /// Vector brand mark for 拾卷 (ShiJuan Reader):
-/// two dynamic overlapping slanted sheets in warm cream negative-space cut,
-/// pairing a vermilion foreground page, golden under-page, bookmark notch,
-/// oblique typography strokes, and folded bottom-right page curl.
+/// "Scroll Seal S" (印卷 S 门) — two interlocking scroll halves carving an
+/// equal-width S inside a Chinese chop-seal silhouette.
 class ShijuanLogo extends StatelessWidget {
   const ShijuanLogo({
     super.key,
@@ -33,10 +32,13 @@ class ShijuanLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final brightness = Theme.of(context).brightness;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final resolvedBadge = pageColor ?? const Color(0xFFFFF9EE);
-    final resolvedUnderPage = inkColor ?? const Color(0xFFF2BF38);
-    final resolvedPrimary = accentColor ?? const Color(0xFFCF3A28);
+    final resolvedSecondary = inkColor ?? const Color(0xFF734F30);
+    final resolvedPrimary = accentColor ??
+        (variant == ShijuanLogoVariant.mark && isDark
+            ? const Color(0xFFD8644B)
+            : const Color(0xFFC1442D));
 
     return SizedBox(
       width: size,
@@ -45,9 +47,10 @@ class ShijuanLogo extends StatelessWidget {
         painter: ShijuanLogoPainter(
           variant: variant,
           pageColor: resolvedBadge,
-          inkColor: resolvedUnderPage,
+          inkColor: resolvedSecondary,
           accentColor: resolvedPrimary,
-          isDarkHost: brightness == Brightness.dark,
+          isDarkHost: isDark,
+          useSmallOpticalCut: size <= 26,
         ),
       ),
     );
@@ -58,11 +61,12 @@ class ShijuanLogoPainter extends CustomPainter {
   const ShijuanLogoPainter({
     this.variant = ShijuanLogoVariant.emblem,
     this.pageColor = const Color(0xFFFFF9EE),
-    this.inkColor = const Color(0xFFF2BF38),
-    this.accentColor = const Color(0xFFCF3A28),
+    this.inkColor = const Color(0xFF734F30),
+    this.accentColor = const Color(0xFFC1442D),
     this.isDarkHost = false,
     this.transparentBackdrop = false,
     this.drawHairline = true,
+    this.useSmallOpticalCut = false,
   });
 
   final ShijuanLogoVariant variant;
@@ -72,6 +76,7 @@ class ShijuanLogoPainter extends CustomPainter {
   final bool isDarkHost;
   final bool transparentBackdrop;
   final bool drawHairline;
+  final bool useSmallOpticalCut;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -80,140 +85,129 @@ class ShijuanLogoPainter extends CustomPainter {
 
     canvas.save();
     canvas.translate((size.width - side) / 2, (size.height - side) / 2);
-    final s = side / 120.0;
+    final s = side / 256.0;
     canvas.scale(s, s);
 
     if (variant == ShijuanLogoVariant.emblem && !transparentBackdrop) {
       _paintEmblemBackdrop(canvas);
     }
 
-    _paintFolios(canvas);
+    _paintScrollSeal(canvas, side: side);
 
     canvas.restore();
   }
 
   void _paintEmblemBackdrop(Canvas canvas) {
-    const outerRect = Rect.fromLTWH(0, 0, 120, 120);
+    const outerRect = Rect.fromLTWH(0, 0, 256, 256);
     final outerRRect = RRect.fromRectAndRadius(
       outerRect,
-      const Radius.circular(28),
+      const Radius.circular(58),
     );
     canvas.drawRRect(outerRRect, Paint()..color = pageColor);
 
     if (drawHairline && !isDarkHost) {
       final hairline = RRect.fromRectAndRadius(
-        const Rect.fromLTWH(0.65, 0.65, 118.7, 118.7),
-        const Radius.circular(27.35),
+        const Rect.fromLTWH(1.4, 1.4, 253.2, 253.2),
+        const Radius.circular(56.6),
       );
       canvas.drawRRect(
         hairline,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2
-          ..color = const Color(0x16734F30),
+          ..strokeWidth = 2.5
+          ..color = const Color(0x1E734F30),
       );
     }
   }
 
-  void _paintFolios(Canvas canvas) {
+  void _paintScrollSeal(Canvas canvas, {required double side}) {
     final isEmblem = variant == ShijuanLogoVariant.emblem;
-    const layerBounds = Rect.fromLTWH(-12, -12, 144, 144);
-    final clearPaint = Paint()..blendMode = BlendMode.clear;
-    const tiltBack = 9.0 * math.pi / 180.0;
-    const tiltFront = -7.0 * math.pi / 180.0;
+    final smallCut = useSmallOpticalCut || side <= 26;
+    final double channel = smallCut ? 32.0 : 28.0;
+    const double inset = 32.0;
+    const double rx = 26.0;
+    const double maxX = 256.0 - inset;
+    const double yMouth = inset + rx;
+    final double c1Y = (yMouth + 128.0 + channel / 2.0) / 2.0;
+    final double rOut = c1Y - yMouth;
+    final double rIn = rOut - channel;
+    final double c2Y = 256.0 - c1Y;
+    const double c1X = 106.0;
+    const double c2X = 150.0;
 
     canvas.save();
-    if (!isEmblem) {
-      canvas.translate(60, 60);
-      canvas.scale(1.18, 1.18);
-      canvas.translate(-60, -60);
-    }
+    // Inside the emblem card, scale the 192x192 seal cleanly to ~60% of tile
+    // (matching export_variants.py optical safe padding). Standalone mark fills ~84%.
+    final double scaleFactor = isEmblem ? 0.80 : 1.12;
+    canvas.translate(128.0, 128.0);
+    canvas.scale(scaleFactor, scaleFactor);
+    canvas.translate(-128.0, -128.0);
 
-    // 1. Rear golden lifted sheet, cleanly carved around the foreground page.
-    canvas.saveLayer(layerBounds, Paint());
-    canvas.save();
-    canvas.translate(60, 60);
-    canvas.rotate(tiltBack);
-    canvas.translate(-60, -60);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        const Rect.fromLTWH(34, 20, 62, 57),
-        const Radius.circular(6),
-      ),
-      Paint()..color = inkColor,
-    );
-    canvas.restore();
+    final paint = Paint()
+      ..color = accentColor
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
 
-    // Carve transparent negative-space separation channel around front folio.
-    canvas.save();
-    canvas.translate(60, 60);
-    canvas.rotate(tiltFront);
-    canvas.translate(-60, -60);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        const Rect.fromLTWH(21, 21, 64, 80),
-        const Radius.circular(8),
-      ),
-      clearPaint,
-    );
-    canvas.restore();
-    canvas.restore(); // Commit rear golden sheet layer.
-
-    // 2. Foreground vermilion sheet with negative-space cutouts & corner curl.
-    canvas.saveLayer(layerBounds, Paint());
-    canvas.translate(60, 60);
-    canvas.rotate(tiltFront);
-    canvas.translate(-60, -60);
-
-    final frontSheet = Path()
-      ..moveTo(25, 29)
-      ..quadraticBezierTo(25, 24, 30, 24)
-      ..lineTo(76, 24)
-      ..quadraticBezierTo(81, 24, 81, 29)
-      ..lineTo(80.6, 80.5)
-      ..lineTo(66.5, 94.6)
-      ..lineTo(30, 95)
-      ..quadraticBezierTo(25, 95, 25, 90)
+    final upperScroll = Path()
+      ..moveTo(inset + rx, inset)
+      ..lineTo(maxX - rx, inset)
+      ..arcToPoint(
+        const Offset(maxX, yMouth),
+        radius: const Radius.circular(rx),
+        clockwise: true,
+      )
+      ..lineTo(c1X, yMouth)
+      ..arcToPoint(
+        Offset(c1X, c1Y + rOut),
+        radius: Radius.circular(rOut),
+        clockwise: false,
+      )
+      ..lineTo(c2X, c1Y + rOut)
+      ..arcToPoint(
+        Offset(c2X, c2Y + rIn),
+        radius: Radius.circular(rIn),
+        clockwise: true,
+      )
+      ..lineTo(inset, c2Y + rIn)
+      ..lineTo(inset, yMouth)
+      ..arcToPoint(
+        const Offset(inset + rx, inset),
+        radius: const Radius.circular(rx),
+        clockwise: true,
+      )
       ..close();
-    canvas.drawPath(frontSheet, Paint()..color = accentColor);
 
-    // Swallowtail bookmark cutout punching cleanly through top-right edge.
-    final bookmarkCut = Path()
-      ..moveTo(55, 23.2)
-      ..lineTo(69, 23.2)
-      ..lineTo(69, 49)
-      ..lineTo(62, 43)
-      ..lineTo(55, 49)
+    final lowerScroll = Path()
+      ..moveTo(maxX - rx, maxX)
+      ..lineTo(inset + rx, maxX)
+      ..arcToPoint(
+        const Offset(inset, maxX - rx),
+        radius: const Radius.circular(rx),
+        clockwise: true,
+      )
+      ..lineTo(c2X, maxX - rx)
+      ..arcToPoint(
+        Offset(c2X, c2Y - rOut),
+        radius: Radius.circular(rOut),
+        clockwise: false,
+      )
+      ..lineTo(c1X, c2Y - rOut)
+      ..arcToPoint(
+        Offset(c1X, c1Y - rIn),
+        radius: Radius.circular(rIn),
+        clockwise: true,
+      )
+      ..lineTo(maxX, c1Y - rIn)
+      ..lineTo(maxX, maxX - rx)
+      ..arcToPoint(
+        const Offset(maxX - rx, maxX),
+        radius: const Radius.circular(rx),
+        clockwise: true,
+      )
       ..close();
-    canvas.drawPath(bookmarkCut, clearPaint);
 
-    // Two oblique typography cut strips echoing the forward slant.
-    final line1 = Path()
-      ..moveTo(35, 61)
-      ..lineTo(58, 58.5)
-      ..lineTo(56.5, 64.5)
-      ..lineTo(33.5, 67)
-      ..close();
-    final line2 = Path()
-      ..moveTo(35, 72.5)
-      ..lineTo(51, 70.7)
-      ..lineTo(49.5, 76.7)
-      ..lineTo(33.5, 78.5)
-      ..close();
-    canvas.drawPath(line1, clearPaint);
-    canvas.drawPath(line2, clearPaint);
-
-    // Folded bottom-right paper curl in soft coral tint.
-    final curlColor = Color.lerp(accentColor, Colors.white, 0.56)!;
-    final curl = Path()
-      ..moveTo(66, 95.3)
-      ..lineTo(66, 85)
-      ..quadraticBezierTo(66, 80, 71, 80)
-      ..lineTo(81.3, 80)
-      ..close();
-    canvas.drawPath(curl, Paint()..color = curlColor);
-
-    canvas.restore(); // Commit foreground sheet layer.
+    canvas.drawPath(upperScroll, paint);
+    canvas.drawPath(lowerScroll, paint);
     canvas.restore();
   }
 
@@ -225,10 +219,11 @@ class ShijuanLogoPainter extends CustomPainter {
       oldDelegate.accentColor != accentColor ||
       oldDelegate.isDarkHost != isDarkHost ||
       oldDelegate.transparentBackdrop != transparentBackdrop ||
-      oldDelegate.drawHairline != drawHairline;
+      oldDelegate.drawHairline != drawHairline ||
+      oldDelegate.useSmallOpticalCut != useSmallOpticalCut;
 }
 
-/// Brand lockup displaying the vector mark alongside the serif wordmark.
+/// Brand lockup displaying the vector Scroll Seal S alongside the serif wordmark.
 class ShijuanBrandLockup extends StatelessWidget {
   const ShijuanBrandLockup({
     super.key,
@@ -254,13 +249,13 @@ class ShijuanBrandLockup extends StatelessWidget {
             Text(
               '拾卷',
               style: TextStyle(
-                fontFamily: 'Modu WenKai',
-                fontFamilyFallback: const ['Modu Song', 'serif'],
+                fontFamily: 'Modu Song',
+                fontFamilyFallback: const ['Modu WenKai', 'serif'],
                 fontSize: compact ? 18 : 21,
                 fontWeight: FontWeight.w700,
                 color: theme.colorScheme.onSurface,
                 height: 1.1,
-                letterSpacing: 1.4,
+                letterSpacing: 1.8,
               ),
             ),
             if (!compact) ...[
@@ -268,6 +263,7 @@ class ShijuanBrandLockup extends StatelessWidget {
               Text(
                 'SHIJUAN READER',
                 style: TextStyle(
+                  fontFamily: 'Modu Hei',
                   fontSize: 9,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 2.0,

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">拾卷 · ShiJuan Reader app icon</title>
+  <rect x="0" y="0" width="256" height="256" rx="58" fill="#C1442D"/>
+  <g transform="translate(38, 38) scale(0.703125)">
+  <path fill="#FFF9EE" d="M 58 34 H 198 A 24 24 0 0 1 222 58 H 106 A 42.5 42.5 0 0 0 106 143 H 150 A 12.5 12.5 0 0 1 150 168 H 34 V 58 A 24 24 0 0 1 58 34 Z"/>
+  <path fill="#FFF9EE" d="M 198 222 H 58 A 24 24 0 0 1 34 198 H 150 A 42.5 42.5 0 0 0 150 113 H 106 A 12.5 12.5 0 0 1 106 88 H 222 V 198 A 24 24 0 0 1 198 222 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">拾卷 · ShiJuan Reader symbol (dark UI)</title>
+  <path fill="#D8644B" d="M 58 33 H 198 A 25 25 0 0 1 223 58 H 106 A 42.25 42.25 0 0 0 106 142.5 H 150 A 13.25 13.25 0 0 1 150 169 H 33 V 58 A 25 25 0 0 1 58 33 Z"/>
+  <path fill="#D8644B" d="M 198 223 H 58 A 25 25 0 0 1 33 198 H 150 A 42.25 42.25 0 0 0 150 113.5 H 106 A 13.25 13.25 0 0 1 106 87 H 223 V 198 A 25 25 0 0 1 198 223 Z"/>
+</svg>

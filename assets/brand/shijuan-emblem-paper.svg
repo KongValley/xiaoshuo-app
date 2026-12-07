@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">拾卷 · ShiJuan Reader paper emblem</title>
+  <rect x="0" y="0" width="256" height="256" rx="58" fill="#FFF9EE"/>
+  <rect x="1.5" y="1.5" width="253" height="253" rx="56.5" fill="none" stroke="#734F30" stroke-opacity="0.12" stroke-width="2.5"/>
+  <g transform="translate(32, 32) scale(0.75)">
+  <path fill="#C1442D" d="M 58 32 H 198 A 26 26 0 0 1 224 58 H 106 A 42 42 0 0 0 106 142 H 150 A 14 14 0 0 1 150 170 H 32 V 58 A 26 26 0 0 1 58 32 Z"/>
+  <path fill="#C1442D" d="M 198 224 H 58 A 26 26 0 0 1 32 198 H 150 A 42 42 0 0 0 150 114 H 106 A 14 14 0 0 1 106 86 H 224 V 198 A 26 26 0 0 1 198 224 Z"/>
+  </g>
+</svg>
